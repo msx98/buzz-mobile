@@ -46,7 +46,9 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
+import '../../shared/agents/agent_backend_status_provider.dart';
 import '../../shared/agents/owned_agent_directory.dart';
+import 'thinking_bubble.dart';
 import '../../shared/emoji/emoji_burst.dart';
 import '../../shared/identity_archives/identity_archives.dart';
 import '../../shared/me/me_assistants.dart';

@@ -5,6 +5,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/auth/auth.dart';
 import '../../shared/hosted/device_identity_source.dart';
+import '../../shared/hosted/cloudflare_access.dart';
 import '../../shared/hosted/hosted_relay_auth.dart';
 import '../../shared/relay/relay_provider.dart';
 import '../../shared/hosted/self_hosted_entry.dart';
@@ -76,7 +77,12 @@ Future<bool> showSelfHostedEntry(
         ) ??
         false;
   }
-  if (defaultTargetPlatform == TargetPlatform.iOS) {
+  final nativeIos = defaultTargetPlatform == TargetPlatform.iOS;
+  final accessApplication = nativeIos
+      ? await cloudflareAccess.discover(relay).catchError((Object _) => null)
+      : null;
+  if (!context.mounted) return false;
+  if (nativeIos && accessApplication == null) {
     final container = ProviderScope.containerOf(context);
     final service = container.read(selfHostedEntryProvider);
     final auth = container.read(authProvider.notifier);
@@ -167,6 +173,13 @@ class SelfHostedEntrySheet extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final service = ref.watch(selfHostedEntryProvider);
     final choices = useFuture(useMemoized(service.choices));
+    final access = useFuture(
+      useMemoized(
+        () => cloudflareAccess.discover(relay).catchError((Object _) => null),
+        [relay],
+      ),
+    );
+    final accessBusy = useState(false);
     final busy = useState(false);
     final importing = useState(false);
     final importFocusReady = useState(false);
@@ -179,7 +192,7 @@ class SelfHostedEntrySheet extends HookConsumerWidget {
       bool create = false,
       bool close = true,
     }) async {
-      if (busy.value) return;
+      if (busy.value || accessBusy.value) return;
       final attempt = ++generation.value;
       bool current() => mounted() && generation.value == attempt;
       busy.value = true;
@@ -241,6 +254,51 @@ class SelfHostedEntrySheet extends HookConsumerWidget {
       } catch (_) {}
     }
 
+    useEffect(() {
+      final application = access.data;
+      return () {
+        if (application != null) cloudflareAccess.cancelSignIn(application);
+      };
+    }, [access.data]);
+
+    void cancelAccessSignIn() {
+      final application = access.data;
+      generation.value++;
+      if (application != null) cloudflareAccess.cancelSignIn(application);
+      accessBusy.value = false;
+      error.value = null;
+    }
+
+    Future<void> signInWithAccess() async {
+      final application = access.data;
+      if (application == null || accessBusy.value || busy.value) return;
+      final attempt = ++generation.value;
+      bool current() => context.mounted && generation.value == attempt;
+      accessBusy.value = true;
+      error.value = null;
+      try {
+        await cloudflareAccess.signIn(application, isCurrent: current);
+        if (!current()) return;
+        final key = await cloudflareAccess.sharedIdentity(application);
+        if (!current()) return;
+        accessBusy.value = false;
+        if (key != null) {
+          await connect(nsec: key);
+        } else {
+          error.value =
+              'Access sign-in succeeded. Choose your Buzz identity to join.';
+        }
+      } on AccessSignInCancelled {
+        // Cancelled by user or sheet dismissal.
+      } catch (_) {
+        if (current()) {
+          error.value = 'Could not sign in with Cloudflare Access. Try again.';
+        }
+      } finally {
+        if (current()) accessBusy.value = false;
+      }
+    }
+
     Widget button({
       required VoidCallback? onPressed,
       required Widget child,
@@ -284,13 +342,25 @@ class SelfHostedEntrySheet extends HookConsumerWidget {
       for (final identity in saved)
         SavedIdentityCard(
           identity: identity,
-          onSelect: busy.value ? null : () => select(pubkey: identity.pubkey),
+          onSelect: busy.value || accessBusy.value
+              ? null
+              : () => select(pubkey: identity.pubkey),
         ),
     ];
     final joinActions = <Widget>[
+      if (access.data != null)
+        button(
+          primary: true,
+          onPressed: busy.value || accessBusy.value ? null : signInWithAccess,
+          child: const Text('Sign in with Cloudflare Access'),
+        ),
+      if (accessBusy.value) ...[
+        const Text('Complete Cloudflare Access sign-in to continue.'),
+        button(onPressed: cancelAccessSignIn, child: const Text('Cancel')),
+      ],
       if (choices.connectionState == ConnectionState.done) ...[
         button(
-          onPressed: busy.value
+          onPressed: busy.value || accessBusy.value
               ? null
               : () async {
                   if (fullScreen) {
@@ -321,7 +391,9 @@ class SelfHostedEntrySheet extends HookConsumerWidget {
         if (saved.isEmpty && choices.data?.complete == true)
           button(
             primary: true,
-            onPressed: busy.value ? null : () => select(create: true),
+            onPressed: busy.value || accessBusy.value
+                ? null
+                : () => select(create: true),
             child: const Text('Create an identity and join'),
           ),
         if (saved.isEmpty && choices.data?.complete == true)

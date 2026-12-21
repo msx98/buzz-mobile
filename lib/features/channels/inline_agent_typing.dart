@@ -7,6 +7,7 @@ import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/avatar_image.dart';
 import 'agent_typing_bubble.dart';
+import 'thinking_bubble.dart';
 import 'channel_identity_names_provider.dart';
 import 'channel_typing_provider.dart';
 import 'date_formatters.dart';
@@ -127,6 +128,37 @@ class InlineAgentTyping extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final keys = entries.map((entry) => entry.pubkey.toLowerCase()).toSet();
     if (keys.isEmpty) return const SizedBox.shrink();
+    final thinkingByKey = <String, String>{};
+    for (final entry in entries) {
+      final k = entry.pubkey.toLowerCase();
+      final t = entry.thinking.trim();
+      if (t.isNotEmpty) {
+        thinkingByKey[k] = t;
+      }
+    }
+    if (thinkingByKey.isNotEmpty) {
+      final allThinkingKeys = thinkingByKey.keys.toList();
+      final thinkingLabels = watchChannelIdentityLabels(
+        ref,
+        channelId,
+        allThinkingKeys.where((key) => !previewAvatars.containsKey(key)),
+      );
+      final items = [
+        for (final key in allThinkingKeys)
+          LiveAgentThought(
+            pubkey: key,
+            displayName: previewAvatars.containsKey(key)
+                ? 'Demo agent'
+                : thinkingLabels[key] ?? 'Agent',
+            thought: thinkingByKey[key]!,
+            avatar: previewAvatars[key] ?? _avatar(context, ref, key),
+          ),
+      ];
+      return Padding(
+        padding: EdgeInsets.only(top: joined ? 0 : Grid.xs, bottom: Grid.xxs),
+        child: LiveThinkingContainer(items: items),
+      );
+    }
     // Bound profile resolution and avatar construction independently of fanout.
     final visibleKeys = keys.take(keys.length > 4 ? 3 : 4).toList();
     final labels = watchChannelIdentityLabels(

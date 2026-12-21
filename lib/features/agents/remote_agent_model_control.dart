@@ -35,7 +35,7 @@ class RemoteAgentModelControl extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     useListenable(controller);
-    final subject = controller.account.account?.subject;
+    final subject = controller.currentSubject;
     final provider = _modelCatalogProvider(controller);
     final catalog = ref.watch(provider);
     if (catalog.isLoading) {
@@ -111,7 +111,7 @@ class RemoteAgentModelControl extends HookConsumerWidget {
                       effort: choice,
                       isCurrent: () =>
                           context.mounted &&
-                          controller.account.account?.subject == subject &&
+                          controller.currentSubject == subject &&
                           isCurrent(),
                     );
                     if (context.mounted) {

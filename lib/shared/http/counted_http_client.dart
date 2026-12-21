@@ -63,6 +63,7 @@ class _CountedClient extends http.BaseClient {
 
     final http.StreamedResponse response;
     try {
+      await cloudflareAccess.decorate(request);
       response = await _inner.send(request);
     } catch (error) {
       if (_deadlinePassed[request] ?? false) {

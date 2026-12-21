@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import '../hosted/cloudflare_access.dart';
+
 /// Bounds how long a relay WebSocket may take to connect and upgrade.
 ///
 /// The OS gives up on a stalled TCP or TLS handshake only after minutes, and
@@ -39,12 +41,15 @@ Future<WebSocket> openRelayWebSocket(
   required Duration pingInterval,
   Duration connectTimeout = relayWebSocketConnectTimeout,
 }) async {
-  final HttpClient client = headers.isEmpty ? HttpClient() : _UpgradeClient();
+  final authHeaders = {...headers, ...await cloudflareAccess.headers(uri)};
+  final HttpClient client = authHeaders.isEmpty
+      ? HttpClient()
+      : _UpgradeClient();
   client.userAgent = relayUserAgent;
   try {
     return await WebSocket.connect(
           uri.toString(),
-          headers: headers.isEmpty ? null : headers,
+          headers: authHeaders.isEmpty ? null : authHeaders,
           customClient: client,
         )
         .then((socket) => socket..pingInterval = pingInterval)

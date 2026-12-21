@@ -1,6 +1,6 @@
 part of '../settings_page.dart';
 
-class _ConnectionSection extends ConsumerWidget {
+class _ConnectionSection extends HookConsumerWidget {
   const _ConnectionSection({required this.identityRecoveryPageBuilder});
 
   final WidgetBuilder identityRecoveryPageBuilder;
@@ -11,6 +11,15 @@ class _ConnectionSection extends ConsumerWidget {
     final authState = ref.watch(authProvider).value;
     final nsec = config.nsec;
     final community = authState?.community;
+    final access = useFuture(
+      useMemoized(
+        () => cloudflareAccess
+            .discover(config.baseUrl)
+            .catchError((Object _) => null),
+        [config.baseUrl],
+      ),
+    );
+    final signingIn = useState(false);
 
     if (nsec == null || nsec.isEmpty) {
       return const SizedBox.shrink();
@@ -27,6 +36,45 @@ class _ConnectionSection extends ConsumerWidget {
       dividerIndent: Grid.xs,
       children: [
         if (showPublicKey) _IdentityRow(nsec: nsec),
+        if (access.data != null)
+          AppListRow(
+            title: 'Cloudflare Access sign-in',
+            subtitle: signingIn.value
+                ? 'Waiting for Cloudflare Access — tap to cancel'
+                : 'Renew access to this community',
+            trailing: const _RowChevron(),
+            onTap: () async {
+              if (signingIn.value) {
+                cloudflareAccess.cancelSignIn(access.data!);
+                signingIn.value = false;
+                return;
+              }
+              signingIn.value = true;
+              try {
+                await cloudflareAccess.signIn(
+                  access.data!,
+                  isCurrent: () =>
+                      context.mounted &&
+                      ref.read(relayConfigProvider).baseUrl == config.baseUrl,
+                );
+                if (!context.mounted) return;
+                ref.invalidate(relaySessionProvider);
+                showBuzzToast(context, 'Cloudflare Access signed in');
+              } on AccessSignInCancelled {
+                // Cancelled by user.
+              } catch (_) {
+                if (context.mounted) {
+                  showBuzzToast(
+                    context,
+                    'Access sign-in failed',
+                    kind: ToastKind.error,
+                  );
+                }
+              } finally {
+                if (context.mounted) signingIn.value = false;
+              }
+            },
+          ),
         if (community != null)
           AppListRow(
             title: 'Export private key',

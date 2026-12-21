@@ -18,6 +18,7 @@ import '../community/community_provider.dart';
 import '../crypto/nip_oa.dart';
 import '../hosted/account_identity_store.dart';
 import '../hosted/builderlab_account.dart';
+import '../hosted/cloudflare_access.dart';
 import '../hosted/device_identity_source.dart';
 import '../hosted/hosted_environment.dart';
 import '../hosted/hosted_relay_auth.dart';
@@ -52,13 +53,35 @@ final savedRemoteAvailabilityProvider = FutureProvider<Set<String>?>((
   return prefs.getStringList(_availabilityKey(owner))?.toSet();
 });
 
-/// Remote agents run on Builderlab, so they exist only in builds with
-/// Builderlab enabled and only in hosted communities this build supports.
-bool supportsRemoteAgents(Community? community) =>
-    (HostedEnvironment.enabled || OrganizationEnvironment.enabled) &&
+/// Probes whether the active self-hosted Cloudflare Access relay exposes the
+/// headless `/__buzz_access/agents/health` service.
+final accessAgentsSupportProvider = FutureProvider<bool>((ref) async {
+  final community = ref.watch(activeCommunityProvider).value;
+  void changed() => ref.invalidateSelf();
+  cloudflareAccess.sessionChanges.addListener(changed);
+  ref.onDispose(() => cloudflareAccess.sessionChanges.removeListener(changed));
+  if (community == null || community.pubkey == null || community.nsec == null) {
+    return false;
+  }
+  if (_remoteAgentRelay(community.relayUrl)) return false;
+  return cloudflareAccess.probeAgentsSupport(community.relayUrl);
+});
+
+bool _isAccessAgentCommunity(Community? community) =>
     community != null &&
     community.pubkey != null &&
-    _remoteAgentRelay(community.relayUrl);
+    community.nsec != null &&
+    !_remoteAgentRelay(community.relayUrl) &&
+    cloudflareAccess.hasAgentsSupport(community.relayUrl);
+
+/// Remote agents run on Builderlab, or on a self-hosted Cloudflare Access
+/// relay exposing `/__buzz_access/agents`.
+bool supportsRemoteAgents(Community? community) =>
+    community != null &&
+    community.pubkey != null &&
+    (((HostedEnvironment.enabled || OrganizationEnvironment.enabled) &&
+            _remoteAgentRelay(community.relayUrl)) ||
+        _isAccessAgentCommunity(community));
 
 /// Hosted communities, or an internal build's organization community, whose
 /// agents run on this build's Builderlab.
@@ -83,7 +106,7 @@ final remoteAgentAccountProvider = Provider<BuilderlabAccountClient>(
 bool agentLocationUnknown(
   Community? community,
   RemoteAgentController controller,
-) => supportsRemoteAgents(community) && controller.account.account == null;
+) => supportsRemoteAgents(community) && !controller.isSignedIn;
 
 /// Whether to ask the user to sign in to Builderlab: the agent location is
 /// unknown and no load is in flight. A cold start's saved-session restore
@@ -118,16 +141,20 @@ final builderlabSignedInProvider = Provider<bool>((ref) {
 /// Remote agents appear only in supported communities while signed in to
 /// Builderlab. Otherwise remote-agent listing, creation and deletion are
 /// hidden; the general Agents directory stays available.
-final remoteAgentsEnabledProvider = Provider<bool>(
-  (ref) =>
-      ref.watch(builderlabSignedInProvider) &&
-      supportsRemoteAgents(ref.watch(activeCommunityProvider).value),
-);
+final remoteAgentsEnabledProvider = Provider<bool>((ref) {
+  final community = ref.watch(activeCommunityProvider).value;
+  final accessReady =
+      ref.watch(accessAgentsSupportProvider).asData?.value ?? false;
+  if (accessReady && _isAccessAgentCommunity(community)) return true;
+  return ref.watch(builderlabSignedInProvider) &&
+      supportsRemoteAgents(community);
+});
 
 final remoteAgentControllerProvider = Provider<RemoteAgentController>((ref) {
   final controller = RemoteAgentController(
     account: ref.watch(remoteAgentAccountProvider),
     keys: AccountIdentityStore(),
+    activeCommunity: () => ref.read(activeCommunityProvider).asData?.value,
     onCreated: (community, pubkey) async {
       final sync = ref.read(meSyncProvider);
       if (sync.pubkey != community.pubkey ||
@@ -261,16 +288,71 @@ class RemoteAgentController extends ChangeNotifier {
     required this.account,
     required AccountIdentityStore keys,
     required this.relayAuth,
+    Community? Function()? activeCommunity,
     this.diagnostics = const NoopDiagnosticReporter(),
     this.onCreated,
-  }) : _keys = keys {
+  }) : _keys = keys,
+       _activeCommunity = activeCommunity {
     account.subjectChanges.addListener(_accountChanged);
   }
 
   final BuilderlabAccountClient account;
   final AccountIdentityStore _keys;
   final HostedRelayAuth relayAuth;
+  final Community? Function()? _activeCommunity;
   final DiagnosticReporter diagnostics;
+
+  Community? get _accessCommunity {
+    final community = _activeCommunity?.call();
+    return _isAccessAgentCommunity(community) ? community : null;
+  }
+
+  bool get _isAccessMode => _accessCommunity != null;
+
+  bool get isSignedIn => _isAccessMode || account.account != null;
+
+  String? get currentSubject {
+    final access = _accessCommunity;
+    if (access != null) {
+      return 'access:${Uri.parse(access.relayUrl).host}:${access.pubkey}';
+    }
+    return account.account?.subject;
+  }
+
+  bool _supportsRelay(String relayUrl) =>
+      _remoteAgentRelay(relayUrl) ||
+      cloudflareAccess.hasAgentsSupport(relayUrl);
+
+  String _availabilityKeyFor(String ownerPubkey) {
+    final access = _accessCommunity;
+    if (access != null) {
+      return 'remote-agent-availability:${Uri.parse(access.relayUrl).host}:$ownerPubkey';
+    }
+    return _availabilityKey(ownerPubkey);
+  }
+
+  Future<Map<String, dynamic>> _postBeekeeper(
+    String path,
+    Map<String, dynamic> body, {
+    String? expectedSubject,
+  }) {
+    final access = _accessCommunity;
+    if (access != null) {
+      final action = path.split('/').last;
+      return cloudflareAccess.postAgents(access.relayUrl, action, body);
+    }
+    return account.post(path, body, expectedSubject: expectedSubject);
+  }
+
+  Future<T> _withOwnerKeys<T>(Future<T> Function(nostr.Keys key) action) {
+    final access = _accessCommunity;
+    if (access != null) {
+      final nsec = access.nsec;
+      if (nsec == null || nsec.isEmpty) throw AccountIdentityFailure.absent;
+      return action(nostr.Keys(nsec));
+    }
+    return keys.withKeys(action);
+  }
 
   /// Completes community preferences before clearing the resumable setup.
   final Future<void> Function(Community community, String pubkey)? onCreated;
@@ -322,6 +404,10 @@ class RemoteAgentController extends ChangeNotifier {
         };
 
   String? get _currentScope {
+    final access = _accessCommunity;
+    if (access != null) {
+      return 'access-agents:${Uri.parse(access.relayUrl).host}:${access.pubkey}';
+    }
     final subject = account.account?.subject;
     return subject == null
         ? null
@@ -420,10 +506,14 @@ class RemoteAgentController extends ChangeNotifier {
   }
 
   Future<void> _refresh() async {
-    final session = account.account ?? await account.restore();
-    if (session == null) {
-      _clearAccountState();
-      return;
+    String? expectedSubject;
+    if (!_isAccessMode) {
+      final session = account.account ?? await account.restore();
+      if (session == null) {
+        _clearAccountState();
+        return;
+      }
+      expectedSubject = session.subject;
     }
     await ensureBinding();
     final boundOwner = owner!;
@@ -434,9 +524,9 @@ class RemoteAgentController extends ChangeNotifier {
       }
     }
 
-    final result = await account.post('/v3/beekeeper/list-agents', {
+    final result = await _postBeekeeper('/v3/beekeeper/list-agents', {
       'include_instructions': true,
-    }, expectedSubject: session.subject);
+    }, expectedSubject: expectedSubject);
     check();
     requireStatus(result, 'SUCCESS', 1);
     final rows = result['agents'] ?? [];
@@ -464,7 +554,7 @@ class RemoteAgentController extends ChangeNotifier {
         .where((row) => !deletedAgents.contains(row['agent_pubkey']))
         .toList();
     if (!await prefs.setStringList(
-      _availabilityKey(boundOwner),
+      _availabilityKeyFor(boundOwner),
       activeAgents.toList(),
     )) {
       throw StateError('Could not save agent availability. Retry refresh.');
@@ -473,6 +563,32 @@ class RemoteAgentController extends ChangeNotifier {
 
   /// Requires this account's saved key to be its current server binding.
   Future<void> ensureBinding() async {
+    final access = _accessCommunity;
+    if (access != null) {
+      if (_scope != _storageScope) _clearAccountState();
+      owner = access.pubkey;
+      final scope = _storageScope;
+      if (_scope == scope) return;
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('$scope:pending');
+      final restored = raw == null
+          ? null
+          : Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      if (restored?['hasInstructions'] == true) {
+        final instructions = await accountSecureStorage.read(
+          key: '$scope:instructions:${restored!['request']}',
+        );
+        if (instructions == null) {
+          restored['instructionsMissing'] = true;
+        } else {
+          restored['instructions'] = instructions;
+        }
+      }
+      deletedAgents = prefs.getStringList('$scope:deleted')?.toSet() ?? {};
+      pending = restored;
+      _scope = scope;
+      return;
+    }
     final subject = account.account?.subject;
     if (subject == null) throw AccountFailure.signedOut;
     if (_scope != _storageScope) _clearAccountState();
@@ -539,14 +655,14 @@ class RemoteAgentController extends ChangeNotifier {
 
   /// Loads the authenticated service's supported model and effort choices.
   Future<List<RemoteAgentModel>> modelCatalog() async {
-    final subject = account.account?.subject;
+    final subject = currentSubject;
     if (subject == null) throw AccountFailure.signedOut;
-    final result = await account.post(
+    final result = await _postBeekeeper(
       '/v3/beekeeper/get-model-catalog',
       {},
-      expectedSubject: subject,
+      expectedSubject: _isAccessMode ? null : subject,
     );
-    if (account.account?.subject != subject) {
+    if (currentSubject != subject) {
       throw AccountFailure.differentAccount;
     }
     final rows = result['models'];
@@ -565,17 +681,15 @@ class RemoteAgentController extends ChangeNotifier {
     required String effort,
     required bool Function() isCurrent,
   }) => run(() async {
-    final subject = account.account?.subject;
+    final subject = currentSubject;
     void check() {
-      if (subject == null ||
-          account.account?.subject != subject ||
-          !isCurrent()) {
+      if (subject == null || currentSubject != subject || !isCurrent()) {
         throw StateError('Community or account changed. Reopen Agents.');
       }
     }
 
     check();
-    if (!_remoteAgentRelay(community.relayUrl)) {
+    if (!_supportsRelay(community.relayUrl)) {
       throw StateError('This community does not support remote agents.');
     }
     await ensureBinding();
@@ -593,16 +707,16 @@ class RemoteAgentController extends ChangeNotifier {
         'This model or reasoning effort is no longer available.',
       );
     }
-    final result = await account.post('/v3/beekeeper/update-agent', {
+    final result = await _postBeekeeper('/v3/beekeeper/update-agent', {
       'agent_pubkey': pubkey,
       'model_id': model.id,
       'reasoning_effort': effort,
-    }, expectedSubject: subject);
+    }, expectedSubject: _isAccessMode ? null : subject);
     check();
     if (result['error'] != null) throw AccountFailure.rejected;
-    final readback = await account.post('/v3/beekeeper/list-agents', {
+    final readback = await _postBeekeeper('/v3/beekeeper/list-agents', {
       'include_instructions': true,
-    }, expectedSubject: subject);
+    }, expectedSubject: _isAccessMode ? null : subject);
     check();
     requireStatus(readback, 'SUCCESS', 1);
     final rows = readback['agents'];
@@ -622,6 +736,151 @@ class RemoteAgentController extends ChangeNotifier {
         'The server has not confirmed this model selection. Refresh and try again.',
       );
     }
+  });
+
+  /// Updates an active agent's thinking mode and max output tokens, then
+  /// verifies readback from list-agents.
+  Future<bool> updateGenerationSettings({
+    required Community community,
+    required String pubkey,
+    required String reasoningEffort,
+    required int maxOutputTokens,
+    required bool Function() isCurrent,
+  }) => run(() async {
+    final subject = currentSubject;
+    void check() {
+      if (subject == null || currentSubject != subject || !isCurrent()) {
+        throw StateError('Community or account changed. Reopen Agents.');
+      }
+    }
+
+    check();
+    if (!_supportsRelay(community.relayUrl)) {
+      throw StateError('This community does not support remote agents.');
+    }
+    await ensureBinding();
+    check();
+    if (owner != community.pubkey) throw AccountIdentityFailure.mismatch;
+    final clampedTokens = maxOutputTokens.clamp(256, 131072);
+    final result = await _postBeekeeper('/v3/beekeeper/update-agent', {
+      'agent_pubkey': pubkey,
+      'reasoning_effort': reasoningEffort,
+      'max_output_tokens': clampedTokens,
+    }, expectedSubject: _isAccessMode ? null : subject);
+    check();
+    if (result['error'] != null) throw AccountFailure.rejected;
+    final readback = await _postBeekeeper('/v3/beekeeper/list-agents', {
+      'include_instructions': true,
+    }, expectedSubject: _isAccessMode ? null : subject);
+    check();
+    requireStatus(readback, 'SUCCESS', 1);
+    final rows = readback['agents'];
+    if (rows is! List) throw StateError('Invalid agent listing.');
+    agents = [
+      for (final row in rows) Map<String, dynamic>.from(row as Map),
+    ].where((row) => !deletedAgents.contains(row['agent_pubkey'])).toList();
+    final saved = agents
+        .where((row) => row['agent_pubkey'] == pubkey)
+        .firstOrNull;
+    if (saved?['reasoning_effort'] != reasoningEffort) {
+      throw StateError(
+        'The server did not confirm this thinking mode. Refresh and try again.',
+      );
+    }
+  });
+
+  /// Updates an active agent's instructions and refreshes list-agents readback.
+  Future<bool> updateInstructions({
+    required Community community,
+    required String pubkey,
+    required String instructions,
+    required bool Function() isCurrent,
+  }) => _updateAgentFields(
+    community: community,
+    pubkey: pubkey,
+    fields: {'agent_instructions': instructions},
+    isCurrent: isCurrent,
+  );
+
+  /// Uploads a file or image to an active agent's attached files list.
+  Future<bool> uploadAgentFile({
+    required Community community,
+    required String pubkey,
+    required String filename,
+    required String mime,
+    required String contentBase64,
+    required bool embedded,
+    String thumbnailBase64 = '',
+    required bool Function() isCurrent,
+  }) => _updateAgentFields(
+    community: community,
+    pubkey: pubkey,
+    fields: {
+      'upload_file': {
+        'filename': filename,
+        'mime': mime,
+        'content_b64': contentBase64,
+        'embedded': embedded,
+        'thumbnail_b64': thumbnailBase64,
+      },
+    },
+    isCurrent: isCurrent,
+  );
+
+  /// Updates the order, embedded toggles, or removals of an agent's files.
+  Future<bool> updateAgentFiles({
+    required Community community,
+    required String pubkey,
+    required List<Map<String, dynamic>> files,
+    required bool Function() isCurrent,
+  }) => _updateAgentFields(
+    community: community,
+    pubkey: pubkey,
+    fields: {
+      'attached_files': [
+        for (final f in files)
+          {'id': f['id'], 'embedded': f['embedded'] == true},
+      ],
+    },
+    isCurrent: isCurrent,
+  );
+
+  Future<bool> _updateAgentFields({
+    required Community community,
+    required String pubkey,
+    required Map<String, dynamic> fields,
+    required bool Function() isCurrent,
+  }) => run(() async {
+    final subject = currentSubject;
+    void check() {
+      if (subject == null || currentSubject != subject || !isCurrent()) {
+        throw StateError('Community or account changed. Reopen Agents.');
+      }
+    }
+
+    check();
+    if (!_supportsRelay(community.relayUrl)) {
+      throw StateError('This community does not support remote agents.');
+    }
+    await ensureBinding();
+    check();
+    if (owner != community.pubkey) throw AccountIdentityFailure.mismatch;
+    final result = await _postBeekeeper('/v3/beekeeper/update-agent', {
+      'agent_pubkey': pubkey,
+      ...fields,
+    }, expectedSubject: _isAccessMode ? null : subject);
+    check();
+    if (result['error'] != null) throw AccountFailure.rejected;
+    final readback = await _postBeekeeper('/v3/beekeeper/list-agents', {
+      'include_instructions': true,
+    }, expectedSubject: _isAccessMode ? null : subject);
+    check();
+    requireStatus(readback, 'SUCCESS', 1);
+    final rows = readback['agents'];
+    if (rows is! List) throw StateError('Invalid agent listing.');
+    agents = [
+      for (final row in rows) Map<String, dynamic>.from(row as Map),
+    ].where((row) => !deletedAgents.contains(row['agent_pubkey'])).toList();
   });
 
   /// Saves [value] as [scope]'s unfinished setup. A request that returns after
@@ -673,17 +932,15 @@ class RemoteAgentController extends ChangeNotifier {
     String? modelId,
     String? reasoningEffort,
   }) => run(() async {
-    if (!_remoteAgentRelay(community.relayUrl)) {
+    if (!_supportsRelay(community.relayUrl)) {
       throw StateError('This community does not support remote agents.');
     }
     await ensureBinding();
     if (community.pubkey != owner) {
-      throw StateError(
-        'Sign in with the Builderlab account you use in this community.',
-      );
+      throw StateError('Sign in with the account you use in this community.');
     }
     final scope = _storageScope;
-    final subject = account.account!.subject;
+    final subject = _isAccessMode ? null : account.account!.subject;
     created = null;
     final resuming = pending != null;
     final selectedModel = modelId ?? pending?['model_id'] as String?;
@@ -754,7 +1011,7 @@ class RemoteAgentController extends ChangeNotifier {
 
       final Map<String, dynamic> result;
       try {
-        result = await account.post('/v3/beekeeper/register-agent', {
+        result = await _postBeekeeper('/v3/beekeeper/register-agent', {
           'agent_name': setup['name'],
           if (setup['picture'] != null) 'agent_picture_url': setup['picture'],
           'idempotency_key': setup['request'],
@@ -787,18 +1044,18 @@ class RemoteAgentController extends ChangeNotifier {
       );
     }
     final pubkey = setup['pubkey'] as String;
-    final auth = await keys.withKeys(
+    final auth = await _withOwnerKeys(
       (key) async => signOwnerAuthorization(key, pubkey),
     );
     _requireScope(scope);
-    final result = await account.post('/v3/beekeeper/attest-agent', {
+    final result = await _postBeekeeper('/v3/beekeeper/attest-agent', {
       'agent_pubkey': pubkey,
       'owner_auth_tag_json': jsonEncode(auth),
       'community_url': RelayConfig(baseUrl: community.relayUrl).wsUrl,
     }, expectedSubject: subject);
     _requireScope(scope);
     requireStatus(result, 'ACTIVE', 1);
-    await account.post('/v3/beekeeper/update-agent', {
+    await _postBeekeeper('/v3/beekeeper/update-agent', {
       'agent_pubkey': pubkey,
       'agent_instructions': setup['instructions'] ?? '',
       'model_id': setup['model_id'],
@@ -861,12 +1118,16 @@ class RemoteAgentController extends ChangeNotifier {
         true) {
       throw StateError('Agent deletion is pending. Retry Delete.');
     }
-    await keys.withKeys((key) async {
+    final accessMode = _isAccessMode;
+    await _withOwnerKeys((key) async {
       // Saved communities may store an https relay URL; sockets need wss.
       final config = RelayConfig(baseUrl: relay, nsec: key.nsec);
+      final headers = accessMode
+          ? await cloudflareAccess.headers(Uri.parse(config.wsUrl))
+          : await relayAuth.headers(config, fresh: true);
       await submitSignedEventOnce(
         wsUrl: config.wsUrl,
-        headers: await relayAuth.headers(config, fresh: true),
+        headers: headers,
         diagnostics: diagnostics,
         nsec: key.nsec,
         kind: 30177,
@@ -878,28 +1139,36 @@ class RemoteAgentController extends ChangeNotifier {
         }),
         tags: [
           ['d', pubkey],
-          ['runtime', 'block.builderlab/builderlab'],
+          [
+            'runtime',
+            accessMode ? 'buzz.acp/opencode' : 'block.builderlab/builderlab',
+          ],
         ],
       );
     });
   }
 
   /// Removes only this owner's registration in [relay].
-  Future<void> removePolicy(String relay, String pubkey) =>
-      keys.withKeys((key) async {
-        final config = RelayConfig(baseUrl: relay, nsec: key.nsec);
-        await submitSignedEventOnce(
-          wsUrl: config.wsUrl,
-          headers: await relayAuth.headers(config, fresh: true),
-          diagnostics: diagnostics,
-          nsec: key.nsec,
-          kind: 5,
-          content: '',
-          tags: [
-            ['a', '30177:${key.public}:$pubkey'],
-          ],
-        );
-      });
+  Future<void> removePolicy(String relay, String pubkey) {
+    final accessMode = _isAccessMode;
+    return _withOwnerKeys((key) async {
+      final config = RelayConfig(baseUrl: relay, nsec: key.nsec);
+      final headers = accessMode
+          ? await cloudflareAccess.headers(Uri.parse(config.wsUrl))
+          : await relayAuth.headers(config, fresh: true);
+      await submitSignedEventOnce(
+        wsUrl: config.wsUrl,
+        headers: headers,
+        diagnostics: diagnostics,
+        nsec: key.nsec,
+        kind: 5,
+        content: '',
+        tags: [
+          ['a', '30177:${key.public}:$pubkey'],
+        ],
+      );
+    });
+  }
 
   /// Deletes an owned runtime only after its registration in [community] is
   /// deleted and a fresh relay read confirms its absence.
@@ -909,14 +1178,14 @@ class RemoteAgentController extends ChangeNotifier {
     required bool Function() isCurrent,
     required Future<List<NostrEvent>> Function(NostrFilter) fetch,
   }) => run(() async {
-    final subject = account.account?.subject;
+    final subject = currentSubject;
     void check() {
-      if (!isCurrent() || account.account?.subject != subject) {
+      if (!isCurrent() || currentSubject != subject) {
         throw StateError('Community or account changed. Reopen Agents.');
       }
     }
 
-    if (!_remoteAgentRelay(community.relayUrl)) {
+    if (!_supportsRelay(community.relayUrl)) {
       throw StateError('This community does not support remote agents.');
     }
     check();
@@ -978,7 +1247,7 @@ class RemoteAgentController extends ChangeNotifier {
     if (remaining.isNotEmpty) {
       throw StateError('Community registration still exists. Retry Delete.');
     }
-    final result = await account.post('/v3/beekeeper/delete-agent', {
+    final result = await _postBeekeeper('/v3/beekeeper/delete-agent', {
       'agent_id': id,
     });
     check();
@@ -1001,10 +1270,11 @@ class RemoteAgentController extends ChangeNotifier {
     }
     deletedAgents = completed;
     final available =
-        prefs.getStringList(_availabilityKey(member))?.toSet() ?? activeAgents;
+        prefs.getStringList(_availabilityKeyFor(member))?.toSet() ??
+        activeAgents;
     available.remove(pubkey);
     if (!await prefs.setStringList(
-      _availabilityKey(member),
+      _availabilityKeyFor(member),
       available.toList(),
     )) {
       throw StateError(

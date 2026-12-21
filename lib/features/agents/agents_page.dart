@@ -513,6 +513,14 @@ class AgentsPage extends HookConsumerWidget {
     }, [organization?.status]);
     final community = ref.watch(activeCommunityProvider).asData?.value;
     final bestie = ref.watch(defaultAgentProvider).asData?.value;
+    final accessAgentsReady =
+        ref.watch(accessAgentsSupportProvider).asData?.value ?? false;
+    useEffect(() {
+      if (accessAgentsReady && !controller.loadedForCurrentAccount) {
+        unawaited(controller.run(controller.refresh));
+      }
+      return null;
+    }, [accessAgentsReady, community?.id]);
     final ownedDirectory = ref.watch(ownedAgentDirectoryProvider);
     // The account's remote agents with a verified owner profile here are
     // listed too, so one stays listed while a deletion that already removed
@@ -629,7 +637,7 @@ class AgentsPage extends HookConsumerWidget {
         community == null || controller.busy || creating.value || signingIn
         ? null
         : () async {
-            if (controller.account.account == null) {
+            if (!controller.isSignedIn) {
               await signIn();
               return;
             }
@@ -692,7 +700,7 @@ class AgentsPage extends HookConsumerWidget {
           drop('Agent cards aren’t available in this build.');
           return null;
         }
-        if (controller.account.account == null) {
+        if (!controller.isSignedIn) {
           String signedOut(String? code) => code == null
               ? 'Sign in to Builderlab to create this agent. Reopen the link.'
               : 'Builderlab sign-in failed ($code). Reopen the link.';
@@ -713,7 +721,7 @@ class AgentsPage extends HookConsumerWidget {
                     org.removeListener(settled);
                     if (!context.mounted ||
                         draftStep.value == _DraftStep.done ||
-                        controller.account.account != null) {
+                        controller.isSignedIn) {
                       return;
                     }
                     drop(signedOut(org.failureCode));
@@ -746,7 +754,7 @@ class AgentsPage extends HookConsumerWidget {
         }
         // The setup check below needs this account's registry, which a
         // sign-in started by the link doesn't reload by itself.
-        final subject = controller.account.account!.subject;
+        final subject = controller.currentSubject!;
         if (!controller.loadedForCurrentAccount) {
           if (draftRefreshFor.value != subject) {
             draftRefreshFor.value = subject;
@@ -811,7 +819,7 @@ class AgentsPage extends HookConsumerWidget {
             client.close();
           }
           if (!context.mounted) return;
-          if (controller.account.account?.subject != subject) {
+          if (controller.currentSubject != subject) {
             creating.value = false;
             drop('Your Builderlab account changed. Reopen the link.');
           } else if (controller.pending != null) {
@@ -830,7 +838,7 @@ class AgentsPage extends HookConsumerWidget {
         signingIn,
         flow.stage,
         community?.id,
-        controller.account.account?.subject,
+        controller.currentSubject,
         controller.loadedForCurrentAccount,
         ownedDirectory,
         registered.connectionState,

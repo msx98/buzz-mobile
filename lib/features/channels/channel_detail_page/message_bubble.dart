@@ -78,6 +78,12 @@ class _MessageBubble extends HookConsumerWidget {
     final isAgent =
         ref.watch(agentMentionPubkeysProvider(currentChannelId)).contains(pk) ||
         profile?.ownerPubkey != null;
+    final backendStatus = isAgent
+        ? ref.watch(
+            agentBackendStatusesProvider.select((map) => map[pk]),
+          )
+        : null;
+    final messageThought = isAgent ? messageThoughtFromTags(message.tags) : null;
 
     // Watch only profiles referenced by this message. A batched profile fetch
     // should not rebuild every visible message just because an unrelated user
@@ -336,6 +342,8 @@ class _MessageBubble extends HookConsumerWidget {
                                         ),
                                       ),
                                     ),
+                                  if (messageThought != null && !ownMessage)
+                                    MessageThinkingBubble(thought: messageThought),
                                   AgentReplyHandoff(
                                     key: ValueKey(
                                       'reply-handoff-${message.id}',
@@ -485,6 +493,7 @@ class _MessageBubble extends HookConsumerWidget {
                                     profile: profile,
                                     pubkey: message.pubkey,
                                     isAgent: isAgent,
+                                    backendStatus: backendStatus,
                                   ),
                                 ),
                               ),
@@ -517,11 +526,13 @@ class _UserAvatar extends StatelessWidget {
   final UserProfile? profile;
   final String pubkey;
   final bool isAgent;
+  final AgentBackendStatus? backendStatus;
 
   const _UserAvatar({
     required this.profile,
     required this.pubkey,
     required this.isAgent,
+    this.backendStatus,
   });
 
   @override
@@ -531,7 +542,7 @@ class _UserAvatar extends StatelessWidget {
         profile?.initial ?? (pubkey.isNotEmpty ? pubkey[0].toUpperCase() : '?');
     final avatarUrl = profile?.avatarUrl;
 
-    return AvatarImage(
+    final avatar = AvatarImage(
       imageUrl: avatarUrl,
       radius: size / 2,
       notificationSender: pubkey,
@@ -548,6 +559,19 @@ class _UserAvatar extends StatelessWidget {
                 ),
       ),
       isAgent: isAgent,
+    );
+
+    if (backendStatus == null) return avatar;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        avatar,
+        Positioned(
+          right: -1,
+          bottom: -1,
+          child: AgentBackendStatusDot(status: backendStatus!, size: 10),
+        ),
+      ],
     );
   }
 }

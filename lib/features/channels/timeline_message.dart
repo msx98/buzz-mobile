@@ -435,13 +435,11 @@ List<TimelineMessage> _formatTimeline(
       continue;
     }
 
-    // Greatest (created_at, id) wins, as the relay resolves effective edits
-    // (docs/effective-message-edits.md), whatever order [events] is in.
+    // Greatest (created_at, seq, id) wins: preserves relay effective-edit
+    // resolution across seconds while allowing sub-second streaming edits
+    // carrying a monotonic `["seq", "<n>"]` tag to update smoothly in place.
     final existing = edits[targetId];
-    if (existing == null ||
-        event.createdAt > existing.createdAt ||
-        (event.createdAt == existing.createdAt &&
-            event.id.compareTo(existing.id) > 0)) {
+    if (existing == null || _isNewerEdit(event, existing)) {
       edits[targetId] = event;
     }
   }
@@ -871,6 +869,28 @@ final _editHex = RegExp(r'^[0-9a-fA-F]{64}$');
 
 bool _isEditHex(String? value) =>
     value != null && value.length == 64 && _editHex.hasMatch(value);
+
+int? _editSeq(List<List<String>> tags) {
+  for (final tag in tags) {
+    if (tag.length >= 2 && tag[0] == 'seq') {
+      final parsed = int.tryParse(tag[1]);
+      if (parsed != null) return parsed;
+    }
+  }
+  return null;
+}
+
+bool _isNewerEdit(NostrEvent candidate, NostrEvent existing) {
+  if (candidate.createdAt != existing.createdAt) {
+    return candidate.createdAt > existing.createdAt;
+  }
+  final candSeq = _editSeq(candidate.tags);
+  final existSeq = _editSeq(existing.tags);
+  if (candSeq != null && existSeq != null && candSeq != existSeq) {
+    return candSeq > existSeq;
+  }
+  return candidate.id.compareTo(existing.id) > 0;
+}
 
 String? _firstEditTarget(List<List<String>> tags) {
   for (final tag in tags) {

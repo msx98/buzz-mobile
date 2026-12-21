@@ -54,7 +54,7 @@ class CreateAgentPage extends HookConsumerWidget {
     });
     final (catalog, retryCatalog) = useAgentModelCatalog(controller);
     final openingSubject = useMemoized(
-      () => controller.account.account?.subject,
+      () => controller.currentSubject,
       const [],
     );
     final draft = controller.pending == null ? initialDraft : null;
@@ -139,7 +139,7 @@ class CreateAgentPage extends HookConsumerWidget {
 
     Future<void> create() async {
       error.value = null;
-      if (controller.account.account?.subject != openingSubject) {
+      if (controller.currentSubject != openingSubject) {
         error.value =
             'The account changed. Reopen Agents and choose a model again.';
         return;
@@ -150,13 +150,13 @@ class CreateAgentPage extends HookConsumerWidget {
       }
       preparing.value = true;
       try {
-        final subject = controller.account.account?.subject;
+        final subject = controller.currentSubject;
         final service = ref.read(mediaUploadServiceProvider);
         final picture = pending ? null : await avatar.value.prepare(service);
         if (!context.mounted) return;
         if (ref.read(activeCommunityProvider).asData?.value?.id !=
                 community.id ||
-            controller.account.account?.subject != subject) {
+            controller.currentSubject != subject) {
           error.value = 'The account or community changed. Reopen Agents.';
           return;
         }

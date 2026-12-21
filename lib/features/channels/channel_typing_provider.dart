@@ -16,6 +16,7 @@ class TypingEntry {
   final String pubkey;
   final String? threadHeadId;
   final int expiresAtMs;
+  final String thinking;
 
   /// When the author last typed: every typing event extends the entry by
   /// [typingLifetimeMs].
@@ -25,6 +26,7 @@ class TypingEntry {
     required this.pubkey,
     this.threadHeadId,
     required this.expiresAtMs,
+    this.thinking = '',
   });
 
   @override
@@ -32,10 +34,11 @@ class TypingEntry {
       other is TypingEntry &&
       other.pubkey == pubkey &&
       other.threadHeadId == threadHeadId &&
-      other.expiresAtMs == expiresAtMs;
+      other.expiresAtMs == expiresAtMs &&
+      other.thinking == thinking;
 
   @override
-  int get hashCode => Object.hash(pubkey, threadHeadId, expiresAtMs);
+  int get hashCode => Object.hash(pubkey, threadHeadId, expiresAtMs, thinking);
 }
 
 /// The [TypingEntry]s other than [selfPubkey]'s that [include] keeps,
@@ -241,8 +244,12 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
     if (!_activity.containsKey(scope) && _activity.length >= 1024) return;
     final record = _activity.putIfAbsent(scope, _TypingActivity.new);
     if (event.kind == EventKind.typingIndicator) {
-      if (at <= record.lastActivity || at <= record.lastMessage) return;
+      if (at < record.lastActivity || at <= record.lastMessage) return;
       record.lastActivity = at;
+      final content = event.content.trim();
+      if (content.isNotEmpty) {
+        record.thinking = content;
+      }
       if (now >= record.quietUntil) record.visibleUntil = at + _ttlMs;
     } else {
       if (at <= record.lastMessage) return;
@@ -250,6 +257,7 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
       if (at >= record.lastActivity) {
         record.visibleUntil = 0;
         record.quietUntil = now + 2000;
+        record.thinking = '';
       }
     }
     _prune();
@@ -273,6 +281,7 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
             pubkey: entry.key.$1,
             threadHeadId: entry.key.$2,
             expiresAtMs: entry.value.visibleUntil,
+            thinking: entry.value.thinking,
           ),
     ];
     // The timer ticks every second while anyone is active. Publishing an
@@ -295,6 +304,7 @@ class _TypingActivity {
   int lastMessage = -1;
   int visibleUntil = 0;
   int quietUntil = 0;
+  String thinking = '';
   int get retainUntil {
     final expiry =
         (lastActivity > lastMessage ? lastActivity : lastMessage) +

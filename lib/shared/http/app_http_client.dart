@@ -11,6 +11,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 
 import '../diagnostics/diagnostic_reporter.dart';
+import '../hosted/cloudflare_access.dart';
 import '../diagnostics/network_event_reporting.dart';
 
 part 'counted_http_client.dart';

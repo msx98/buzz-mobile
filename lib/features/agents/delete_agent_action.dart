@@ -39,7 +39,7 @@ class DeleteAgentAction extends HookConsumerWidget {
         community.pubkey == null ||
         community.pubkey != controller.owner ||
         agent == null ||
-        controller.account.account == null) {
+        !controller.isSignedIn) {
       return const SizedBox.shrink();
     }
     Future<void> remove() async {
