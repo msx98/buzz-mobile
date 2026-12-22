@@ -18,6 +18,7 @@ class AgentCard extends StatelessWidget {
     this.footer,
     this.subtitle,
     this.isBestie = false,
+    this.activityState,
     super.key,
   });
 
@@ -34,6 +35,9 @@ class AgentCard extends StatelessWidget {
 
   /// Optional host-owned controls. The card does not invent edit capability.
   final Widget? footer;
+
+  /// Optional live autonomous/interactive state ('working', 'queued', 'resting', 'idle').
+  final String? activityState;
 
   @override
   Widget build(BuildContext context) {
@@ -177,6 +181,14 @@ class AgentCard extends StatelessWidget {
                 ),
               ),
             ),
+            if (activityState != null && activityState!.isNotEmpty)
+              Positioned(
+                top: Grid.twelve,
+                left: Grid.twelve,
+                child: IgnorePointer(
+                  child: _AgentActivityPill(state: activityState!),
+                ),
+              ),
             if (isBestie)
               Positioned(
                 top: Grid.twelve,
@@ -193,6 +205,54 @@ class AgentCard extends StatelessWidget {
               ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _AgentActivityPill extends StatelessWidget {
+  const _AgentActivityPill({required this.state});
+
+  final String state;
+
+  @override
+  Widget build(BuildContext context) {
+    final normalized = state.toLowerCase();
+    final (Color dotColor, String label) = switch (normalized) {
+      'working' => (const Color(0xFF22C55E), 'Working'),
+      'queued' => (const Color(0xFFF59E0B), 'Queued'),
+      'resting' => (context.colors.onSurfaceVariant, 'Resting'),
+      _ => (context.colors.outline, 'Idle'),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: context.colors.surfaceContainerHighest.withValues(alpha: 0.78),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(
+              color: dotColor,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: context.textTheme.labelSmall?.copyWith(
+              fontSize: 10,
+              fontWeight: FontWeight.w500,
+              color: normalized == 'working'
+                  ? const Color(0xFF22C55E)
+                  : context.colors.onSurfaceVariant,
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -9,6 +9,7 @@ import 'dart:async';
 
 import 'package:duo_kit/duo_kit.dart';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 
@@ -37,25 +38,20 @@ import '../../shared/mentions/agent_identity_provider.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/theme/theme.dart';
-import '../../shared/widgets/modal_presentation.dart';
-import '../../shared/widgets/agent_navigation_icon.dart';
 import '../../shared/me/me_sync.dart';
 import '../channels/bestie_welcome_storage.dart';
 import '../channels/channel.dart';
 import '../channels/open_conversation.dart';
 import '../channels/channel_management_provider.dart';
-import '../profile/user_profile_sheet.dart';
 import 'agent_creation_draft.dart';
 import 'create_agent_page.dart';
 import 'agent_card.dart';
-import 'remote_agent_model_control.dart';
 import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/frosted_scaffold.dart';
 import '../../shared/theme/buzz_icons.dart';
-import 'agent_card_grid.dart';
-import 'delete_agent_action.dart';
-import 'agent_identity_sections.dart';
-import 'bestie_agent_action.dart';
+import '../../shared/widgets/avatar_image.dart';
+import '../../shared/widgets/avatar_shape.dart';
+import 'agent_detail_page.dart';
 
 Route<Channel>? _openAgentsRoute;
 
@@ -325,53 +321,15 @@ class _AgentsNavigation extends HookConsumerWidget {
                                 View.of(listContext).physicalSize /
                                 View.of(listContext).devicePixelRatio,
                           );
-                      final directoryAvatar = ref
-                          .read(ownedAgentDirectoryProvider)
-                          .asData
-                          ?.value
-                          .where((entry) => entry.pubkey == pubkey)
-                          .firstOrNull
-                          ?.avatarUrl;
-                      Widget profile({
+                      Widget detailPage({
                         ValueChanged<Channel>? onOpenChannel,
                         EdgeInsets contentPadding = EdgeInsets.zero,
-                      }) => UserProfileSheet(
-                        onOpenChannel: onOpenChannel,
-                        embedded: onOpenChannel != null,
-                        sheetControls: onOpenChannel == null,
-                        contentPadding: contentPadding,
+                      }) => AgentDetailPage(
                         pubkey: pubkey,
-                        agentPresentation: true,
-                        initialAvatarUrl: directoryAvatar,
-                        agentSubtitleIcon:
-                            controller.agents.any(
-                              (agent) => agent['agent_pubkey'] == pubkey,
-                            )
-                            ? const AgentNavigationIcon(size: 16)
-                            : null,
-                        agentSubtitle:
-                            controller.agents.any(
-                              (agent) => agent['agent_pubkey'] == pubkey,
-                            )
-                            ? 'Builderbot agent'
-                            : agentLocationUnknown(
-                                ref.read(activeCommunityProvider).asData?.value,
-                                controller,
-                              )
-                            ? null
-                            : 'Manage on desktop',
-                        primaryActionsSpacing: Grid.md,
-                        contextualActions: (_) =>
-                            BestieAgentAction(pubkey: pubkey, compact: true),
-                        agentIdentity: (_) => AgentIdentitySections(
-                          pubkey: pubkey,
-                          controller: controller,
-                        ),
-                        agentSettings: (_) => DeleteAgentAction(
-                          asSettingsRow: true,
-                          controller: controller,
-                          pubkey: pubkey,
-                        ),
+                        controller: controller,
+                        embedded: onOpenChannel != null,
+                        contentPadding: contentPadding,
+                        onOpenChannel: onOpenChannel,
                       );
                       if (wide) {
                         await openConversationPane(listContext, pubkey, (
@@ -386,7 +344,7 @@ class _AgentsNavigation extends HookConsumerWidget {
                               body: SizedBox.expand(
                                 child: DuoSheetCloseScope(
                                   inRail: true,
-                                  child: profile(
+                                  child: detailPage(
                                     contentPadding: pane.contentInsets,
                                     onOpenChannel: (channel) {
                                       if (context.mounted) finish(channel);
@@ -399,26 +357,10 @@ class _AgentsNavigation extends HookConsumerWidget {
                         });
                         return;
                       }
-                      final channel = await showBuzzModalBottomSheet<Channel>(
-                        context: listContext,
-                        useSafeArea: true,
-                        // Over the tab bar and New too, which a tab tap
-                        // would otherwise destroy the sheet under.
-                        useRootNavigator: true,
-                        isScrollControlled: true,
-                        showDragHandle: false,
-                        showCloseButton: false,
-                        showRailCloseButton: true,
-                        detentCorners: true,
-                        backgroundColor: utilitySurfaceThemeData(
-                          Theme.of(listContext),
-                        ).scaffoldBackgroundColor,
-                        padHorizontal: false,
-                        padBottom: false,
-                        // The artwork paints edge to edge; clip it to the
-                        // sheet's rounded top as the surface color would be.
-                        clipBehavior: Clip.antiAlias,
-                        builder: (_) => profile(),
+                      final channel = await Navigator.of(listContext).push<Channel>(
+                        CupertinoPageRoute<Channel>(
+                          builder: (_) => detailPage(),
+                        ),
                       );
                       if (channel != null && context.mounted) {
                         finish(channel);
@@ -929,57 +871,284 @@ class AgentsPage extends HookConsumerWidget {
                   ],
                 ),
               ),
-              AgentCardGrid(
-                itemCount: keys.length,
-                itemBuilder: (context, index) {
-                  final key = keys[index];
-                  final remote = controller.agents
-                      .where((row) => row['agent_pubkey'] == key)
-                      .firstOrNull;
-                  final editable =
-                      community != null &&
-                      supportsRemoteAgents(community) &&
-                      controller.owner == community.pubkey &&
-                      owned?.contains(key) == true &&
-                      controller.activeAgents.contains(key) &&
-                      remote != null;
-                  return AgentCard(
-                    key: ValueKey(key),
-                    name: names.labelFor(key),
-                    isBestie: key == bestie,
-                    imageUrl:
-                        profiles[key]?.avatarUrl ??
-                        ownedDirectory.asData?.value
-                            .where((entry) => entry.pubkey == key)
-                            .firstOrNull
-                            ?.avatarUrl,
-                    location: remote != null ? 'Remote' : null,
-                    onOpen: () => onSelect(key),
-                    footer: editable
-                        ? RemoteAgentModelControl(
-                            key: ValueKey('model-$key'),
-                            controller: controller,
-                            agent: remote,
-                            community: community,
-                            isCurrent: () =>
-                                ref
-                                    .read(activeCommunityProvider)
-                                    .asData
-                                    ?.value
-                                    ?.id ==
-                                community.id,
-                          )
-                        : null,
-                    subtitle: editable
-                        ? null
-                        : remote != null
-                        ? 'Builderbot agent'
-                        : needsSignIn
-                        ? null
-                        : 'Manage on desktop',
-                  );
-                },
-              ),
+              if (keys.isNotEmpty)
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Grid.xs,
+                    vertical: Grid.xxs,
+                  ),
+                  sliver: SliverToBoxAdapter(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(Radii.card),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: context.colors.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(Radii.card),
+                          border: Border.all(
+                            color: context.colors.outlineVariant.withValues(
+                              alpha: 0.35,
+                            ),
+                          ),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (var index = 0; index < keys.length; index++) ...[
+                              if (index > 0)
+                                Divider(
+                                  height: 1,
+                                  indent: 76,
+                                  color: context.colors.outlineVariant
+                                      .withValues(alpha: 0.35),
+                                ),
+                              Builder(
+                                builder: (context) {
+                                  final key = keys[index];
+                                  final remote = controller.agents
+                                      .where(
+                                        (row) => row['agent_pubkey'] == key,
+                                      )
+                                      .firstOrNull;
+                                  final activityMap = remote?['activity'];
+                                  final mode = activityMap is Map
+                                      ? (activityMap['mode'] as String?)
+                                                ?.trim()
+                                                .toLowerCase() ??
+                                            'continuous'
+                                      : 'on_demand';
+                                  final modeLabel = remote == null
+                                      ? 'Desktop'
+                                      : switch (mode) {
+                                          'on_demand' => 'On demand',
+                                          'periodic' => 'Periodic',
+                                          'duty_cycle' => 'Duty cycle',
+                                          _ => 'Continuous',
+                                        };
+                                  final stateMap = remote?['activity_state'];
+                                  final rawState = stateMap is Map
+                                      ? (stateMap['state'] as String?)
+                                                ?.trim()
+                                                .toLowerCase() ??
+                                            'idle'
+                                      : 'idle';
+                                  final backendStatus =
+                                      (remote?['backend_status'] as String?)
+                                          ?.trim()
+                                          .toLowerCase() ??
+                                      '';
+                                  final backendError =
+                                      (remote?['backend_error'] as String?)
+                                          ?.trim() ??
+                                      '';
+                                  final isBlocked =
+                                      rawState == 'blocked' ||
+                                      rawState == 'error' ||
+                                      backendStatus == 'error' ||
+                                      backendError.isNotEmpty;
+
+                                  final Color indicatorColor;
+                                  if (mode == 'on_demand') {
+                                    indicatorColor = const Color(0xFFA855F7);
+                                  } else if (isBlocked) {
+                                    indicatorColor = const Color(0xFFEF4444);
+                                  } else if (rawState == 'working') {
+                                    indicatorColor = const Color(0xFF22C55E);
+                                  } else {
+                                    indicatorColor = const Color(0xFFEAB308);
+                                  }
+
+                                  int lastActiveTs = 0;
+                                  if (stateMap is Map) {
+                                    final started = stateMap['started_at'];
+                                    if (started is num && started > 0) {
+                                      lastActiveTs = started.toInt();
+                                    }
+                                    if (lastActiveTs == 0 &&
+                                        stateMap['recent_activity'] is List) {
+                                      final recent =
+                                          stateMap['recent_activity'] as List;
+                                      if (recent.isNotEmpty &&
+                                          recent.first is Map) {
+                                        final ts = (recent.first as Map)['ts'];
+                                        if (ts is num && ts > 0) {
+                                          lastActiveTs = ts.toInt();
+                                        }
+                                      }
+                                    }
+                                  }
+                                  if (lastActiveTs == 0 && remote != null) {
+                                    final fallback =
+                                        remote['last_active_at'] ??
+                                        remote['updated_at'];
+                                    if (fallback is num && fallback > 0) {
+                                      lastActiveTs = fallback.toInt();
+                                    }
+                                  }
+
+                                  final String lastActiveLabel;
+                                  if (rawState == 'working') {
+                                    lastActiveLabel = 'Active now';
+                                  } else if (isBlocked) {
+                                    lastActiveLabel = 'Blocked';
+                                  } else if (lastActiveTs > 0) {
+                                    final nowSec =
+                                        DateTime.now().millisecondsSinceEpoch ~/
+                                        1000;
+                                    final diff = (nowSec - lastActiveTs).clamp(
+                                      0,
+                                      1 << 30,
+                                    );
+                                    if (diff < 60) {
+                                      lastActiveLabel = 'Just now';
+                                    } else if (diff < 3600) {
+                                      lastActiveLabel = '${diff ~/ 60}m ago';
+                                    } else if (diff < 86400) {
+                                      lastActiveLabel = '${diff ~/ 3600}h ago';
+                                    } else {
+                                      lastActiveLabel = '${diff ~/ 86400}d ago';
+                                    }
+                                  } else {
+                                    lastActiveLabel = 'Idle';
+                                  }
+
+                                  final avatarUrl =
+                                      profiles[key]?.avatarUrl ??
+                                      ownedDirectory.asData?.value
+                                          .where((entry) => entry.pubkey == key)
+                                          .firstOrNull
+                                          ?.avatarUrl;
+                                  final label = names.labelFor(key);
+
+                                  return Material(
+                                    key: ValueKey(key),
+                                    color: Colors.transparent,
+                                    child: InkWell(
+                                      onTap: () => onSelect(key),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: Grid.xs,
+                                          vertical: Grid.twelve,
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            SizedBox.square(
+                                              dimension: 48,
+                                              child: AvatarClip(
+                                                isAgent: true,
+                                                child: AvatarImageContent(
+                                                  imageUrl: avatarUrl,
+                                                  preferThumbnail: true,
+                                                  fallback: ColoredBox(
+                                                    color: context
+                                                        .colors
+                                                        .surfaceContainerHighest,
+                                                    child: Center(
+                                                      child: Text(
+                                                        label.characters.isEmpty
+                                                            ? '?'
+                                                            : label
+                                                                  .characters
+                                                                  .first,
+                                                        style: context
+                                                            .textTheme
+                                                            .titleMedium,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: Grid.twelve),
+                                            Expanded(
+                                              child: Row(
+                                                children: [
+                                                  Flexible(
+                                                    child: Text(
+                                                      label,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: context
+                                                          .textTheme
+                                                          .titleMedium
+                                                          ?.copyWith(
+                                                            fontWeight:
+                                                                FontWeight.w600,
+                                                          ),
+                                                    ),
+                                                  ),
+                                                  if (key == bestie) ...[
+                                                    const SizedBox(width: 6),
+                                                    Icon(
+                                                      Icons.star,
+                                                      size: 14,
+                                                      color: context
+                                                          .colors
+                                                          .onSurfaceVariant,
+                                                    ),
+                                                  ],
+                                                ],
+                                              ),
+                                            ),
+                                            const SizedBox(width: Grid.twelve),
+                                            Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.end,
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Text(
+                                                  modeLabel,
+                                                  style: context
+                                                      .textTheme
+                                                      .bodyMedium
+                                                      ?.copyWith(
+                                                        fontWeight:
+                                                            FontWeight.w500,
+                                                      ),
+                                                ),
+                                                const SizedBox(height: 3),
+                                                Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Text(
+                                                      lastActiveLabel,
+                                                      style: context
+                                                          .textTheme
+                                                          .bodySmall
+                                                          ?.copyWith(
+                                                            color: context
+                                                                .colors
+                                                                .onSurfaceVariant,
+                                                          ),
+                                                    ),
+                                                    const SizedBox(width: 6),
+                                                    Container(
+                                                      width: 8,
+                                                      height: 8,
+                                                      decoration: BoxDecoration(
+                                                        color: indicatorColor,
+                                                        shape: BoxShape.circle,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ],
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               SliverToBoxAdapter(
                 child: SizedBox(height: MediaQuery.paddingOf(context).bottom),
               ),

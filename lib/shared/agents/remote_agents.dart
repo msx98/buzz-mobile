@@ -888,6 +888,31 @@ class RemoteAgentController extends ChangeNotifier {
     isCurrent: isCurrent,
   );
 
+  /// Updates an agent's autonomous activity policy and scheduling priority.
+  Future<bool> updateAgentActivity({
+    required Community community,
+    required String pubkey,
+    required String mode,
+    required int intervalSec,
+    required double dutyCycle,
+    required int windowSec,
+    required int priority,
+    required bool Function() isCurrent,
+  }) => _updateAgentFields(
+    community: community,
+    pubkey: pubkey,
+    fields: {
+      'activity': {
+        'mode': mode,
+        'interval_sec': intervalSec,
+        'duty_cycle': dutyCycle,
+        'window_sec': windowSec,
+        'priority': priority,
+      },
+    },
+    isCurrent: isCurrent,
+  );
+
   Future<bool> _updateAgentFields({
     required Community community,
     required String pubkey,

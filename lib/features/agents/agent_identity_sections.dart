@@ -36,18 +36,19 @@ class AgentIdentitySections extends HookConsumerWidget {
   const AgentIdentitySections({
     required this.pubkey,
     required this.controller,
+    this.includeActivity = true,
     super.key,
   });
 
   final String pubkey;
   final RemoteAgentController controller;
+  final bool includeActivity;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     useListenable(controller);
     useListenable(controller.account.subjectChanges);
     final community = ref.watch(activeCommunityProvider).asData?.value;
-    final unknown = agentLocationUnknown(community, controller);
     final remote = controller.agents.any(
       (agent) => agent['agent_pubkey'] == pubkey,
     );
@@ -86,6 +87,13 @@ class AgentIdentitySections extends HookConsumerWidget {
               ),
             ],
           ),
+        if (canEditRemote && includeActivity)
+          AgentActivityCard(
+            pubkey: pubkey,
+            row: row,
+            community: community,
+            controller: controller,
+          ),
         if (canEditRemote)
           _AgentGenerationCard(
             pubkey: pubkey,
@@ -107,30 +115,6 @@ class AgentIdentitySections extends HookConsumerWidget {
             community: community,
             controller: controller,
           ),
-        AppListCard(
-          outlined: true,
-          labelOverArtwork: true,
-          label: 'Management',
-          horizontalPadding: 0,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(Grid.xs),
-              child: SizedBox(
-                width: double.infinity,
-                child: Text(
-                  unknown && !remote && controller.busy
-                      ? 'Checking whether this agent runs on Builderbot…'
-                      : unknown && !remote
-                      ? 'Sign in to Builderlab to see whether this agent runs on Builderbot or your desktop.'
-                      : remote
-                      ? 'This agent runs on Builderbot. Your desktop doesn’t need to be online for it to work.'
-                      : 'This agent is managed on your desktop. Keep Buzz open and your desktop online for it to work.',
-                  style: context.textTheme.bodyMedium,
-                ),
-              ),
-            ),
-          ],
-        ),
       ],
     );
   }
@@ -1261,6 +1245,729 @@ class _AgentVolumesCard extends HookWidget {
               );
             },
           ),
+      ],
+    );
+  }
+}
+
+const _periodicIntervalPresets = <int, String>{
+  300: '5 minutes',
+  900: '15 minutes',
+  1800: '30 minutes',
+  3600: '1 hour',
+  14400: '4 hours',
+};
+
+const _dutyCycleWindowPresets = <int, String>{
+  900: '15 minutes',
+  3600: '1 hour',
+  14400: '4 hours',
+  86400: '24 hours',
+};
+
+const _priorityPresets = <(String, int)>[
+  ('Low', 0),
+  ('Normal', 50),
+  ('High', 100),
+];
+
+class AgentActivityCard extends HookWidget {
+  const AgentActivityCard({
+    required this.pubkey,
+    required this.row,
+    required this.community,
+    required this.controller,
+  });
+
+  final String pubkey;
+  final Map<String, dynamic> row;
+  final Community community;
+  final RemoteAgentController controller;
+
+  static int _asInt(Object? raw, int fallback) {
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    if (raw is String) return int.tryParse(raw) ?? fallback;
+    return fallback;
+  }
+
+  static double _asDouble(Object? raw, double fallback) {
+    if (raw is double) return raw;
+    if (raw is num) return raw.toDouble();
+    if (raw is String) return double.tryParse(raw) ?? fallback;
+    return fallback;
+  }
+
+  static String _formatDurationSummary(double dutyCycle, int windowSec) {
+    final activeSec = (dutyCycle * windowSec).round();
+    final activeMin = (activeSec / 60).round();
+    final windowMin = (windowSec / 60).round();
+    if (windowSec >= 14400 && windowSec % 3600 == 0 && activeMin >= 60 && activeMin % 60 == 0) {
+      final ah = activeMin ~/ 60;
+      final wh = windowSec ~/ 3600;
+      return '$ah ${ah == 1 ? 'hour' : 'hours'} of activity per $wh hours.';
+    }
+    return '$activeMin ${activeMin == 1 ? 'minute' : 'minutes'} of activity per $windowMin minutes.';
+  }
+
+  static String _formatRelativeTime(int tsSec) {
+    if (tsSec <= 0) return '';
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final diff = (nowSec - tsSec).clamp(0, 1 << 30);
+    if (diff < 60) return 'Just now';
+    if (diff < 3600) return '${diff ~/ 60} min ago';
+    if (diff < 86400) return '${diff ~/ 3600}h ago';
+    return '${diff ~/ 86400}d ago';
+  }
+
+  static String _formatElapsed(int startedAtSec) {
+    if (startedAtSec <= 0) return '';
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final diff = (nowSec - startedAtSec).clamp(0, 1 << 30);
+    if (diff < 60) return 'Running for ${diff}s';
+    final mins = diff ~/ 60;
+    return 'Running for $mins ${mins == 1 ? 'minute' : 'minutes'}';
+  }
+
+  static bool _isPresetPriority(int p) => p == 0 || p == 50 || p == 100;
+
+  @override
+  Widget build(BuildContext context) {
+    final rawActivity = row['activity'] is Map
+        ? Map<String, dynamic>.from(row['activity'] as Map)
+        : const <String, dynamic>{};
+    final rawState = row['activity_state'] is Map
+        ? Map<String, dynamic>.from(row['activity_state'] as Map)
+        : const <String, dynamic>{};
+
+    final serverMode = (rawActivity['mode'] as String?)?.trim().toLowerCase() ?? 'continuous';
+    final initialMode = const {'on_demand', 'periodic', 'duty_cycle', 'continuous'}.contains(serverMode)
+        ? serverMode
+        : 'continuous';
+    final serverInterval = _asInt(rawActivity['interval_sec'], 1800).clamp(60, 86400);
+    final serverDuty = _asDouble(rawActivity['duty_cycle'], 0.25).clamp(0.05, 1.0);
+    final serverWindow = _asInt(rawActivity['window_sec'], 3600).clamp(300, 86400);
+    final serverPriority = _asInt(rawActivity['priority'], 50).clamp(-1000, 10000);
+
+    final selectedMode = useState<String>(initialMode);
+    final selectedInterval = useState<int>(serverInterval);
+    final selectedDuty = useState<double>((serverDuty * 20).round() / 20.0);
+    final selectedWindow = useState<int>(serverWindow);
+    final isCustomPriority = useState<bool>(!_isPresetPriority(serverPriority));
+    final selectedPriority = useState<int>(serverPriority);
+    final customPriorityController = useTextEditingController(
+      text: serverPriority.toString(),
+    );
+    final customPriorityText = useValueListenable(customPriorityController).text;
+
+    useEffect(() {
+      selectedMode.value = initialMode;
+      selectedInterval.value = serverInterval;
+      selectedDuty.value = (serverDuty * 20).round() / 20.0;
+      selectedWindow.value = serverWindow;
+      selectedPriority.value = serverPriority;
+      isCustomPriority.value = !_isPresetPriority(serverPriority);
+      if (customPriorityController.text != serverPriority.toString()) {
+        customPriorityController.text = serverPriority.toString();
+      }
+      return null;
+    }, [pubkey, initialMode, serverInterval, serverDuty, serverWindow, serverPriority]);
+
+    final parsedCustomPriority = int.tryParse(customPriorityText.trim());
+    final effectivePriority = isCustomPriority.value
+        ? parsedCustomPriority
+        : selectedPriority.value;
+    final validPriority =
+        effectivePriority != null &&
+        effectivePriority >= -1000 &&
+        effectivePriority <= 10000;
+
+    final hasChanges =
+        selectedMode.value != initialMode ||
+        selectedInterval.value != serverInterval ||
+        (selectedDuty.value - serverDuty).abs() > 0.009 ||
+        selectedWindow.value != serverWindow ||
+        (validPriority && effectivePriority != serverPriority);
+
+    final intervalOptions = <int, String>{
+      if (!_periodicIntervalPresets.containsKey(selectedInterval.value))
+        selectedInterval.value: '${(selectedInterval.value / 60).round()} minutes',
+      ..._periodicIntervalPresets,
+    };
+    final windowOptions = <int, String>{
+      if (!_dutyCycleWindowPresets.containsKey(selectedWindow.value))
+        selectedWindow.value: '${(selectedWindow.value / 60).round()} minutes',
+      ..._dutyCycleWindowPresets,
+    };
+
+    final liveState = (rawState['state'] as String?)?.toLowerCase() ?? 'idle';
+    final liveSummary = (rawState['summary'] as String?)?.trim() ?? '';
+    final liveStartedAt = _asInt(rawState['started_at'], 0);
+    final bucketSec = _asDouble(rawState['bucket_sec'], 0);
+    final bucketCap = _asDouble(rawState['bucket_capacity_sec'], 0);
+    final recentRaw = rawState['recent_activity'];
+    final recentEntries = recentRaw is List
+        ? [
+            for (final item in recentRaw.take(5))
+              if (item is Map) Map<String, dynamic>.from(item),
+          ]
+        : const <Map<String, dynamic>>[];
+
+    final (Color dotColor, String stateLabel) = switch (liveState) {
+      'working' => (const Color(0xFF22C55E), 'Working'),
+      'queued' => (const Color(0xFFF59E0B), 'Queued'),
+      'resting' => (context.colors.onSurfaceVariant, 'Resting'),
+      _ => (context.colors.outline, 'Idle'),
+    };
+
+    final dutyPct = (selectedDuty.value * 100).round();
+
+    Widget modeOption(String value, String label) {
+      final selected = selectedMode.value == value;
+      return InkWell(
+        borderRadius: BorderRadius.circular(Radii.sm),
+        onTap: controller.busy ? null : () => selectedMode.value = value,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
+          child: Row(
+            children: [
+              Container(
+                width: 20,
+                height: 20,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: selected
+                        ? context.colors.onSurface
+                        : context.colors.outlineVariant,
+                    width: selected ? 6 : 1.5,
+                  ),
+                ),
+              ),
+              const SizedBox(width: Grid.twelve),
+              Text(
+                label,
+                style: context.textTheme.bodyLarge?.copyWith(
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    Widget priorityPill({
+      required String label,
+      required bool selected,
+      required VoidCallback? onTap,
+    }) {
+      return Expanded(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(Radii.sm),
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
+            decoration: BoxDecoration(
+              color: selected
+                  ? context.colors.surfaceContainerHighest
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(Radii.sm),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.textTheme.labelLarge?.copyWith(
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                color: selected
+                    ? context.colors.onSurface
+                    : context.colors.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return AppListCard(
+      outlined: true,
+      labelOverArtwork: true,
+      label: 'Agent activity',
+      horizontalPadding: 0,
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(Grid.xs),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Live status bar
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Grid.twelve,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: context.colors.surfaceContainerLowest,
+                  borderRadius: BorderRadius.circular(Radii.sm),
+                  border: Border.all(
+                    color: context.colors.outlineVariant.withValues(alpha: 0.4),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: dotColor,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          stateLabel,
+                          style: context.textTheme.labelLarge?.copyWith(
+                            color: liveState == 'working'
+                                ? const Color(0xFF22C55E)
+                                : context.colors.onSurface,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const Spacer(),
+                        if (selectedMode.value == 'duty_cycle' && bucketCap > 0)
+                          Text(
+                            'Budget ${(bucketSec / 60).toStringAsFixed(1)} / ${(bucketCap / 60).round()}m',
+                            style: context.textTheme.labelSmall?.copyWith(
+                              color: context.colors.onSurfaceVariant,
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (liveSummary.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        liveSummary,
+                        style: context.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      if (liveStartedAt > 0) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          _formatElapsed(liveStartedAt),
+                          style: context.textTheme.bodySmall?.copyWith(
+                            color: context.colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: Grid.xs),
+
+              // 4 activity modes
+              modeOption('on_demand', 'On demand'),
+              modeOption('periodic', 'Periodic'),
+              modeOption('duty_cycle', 'Duty cycle'),
+              modeOption('continuous', 'Continuous'),
+
+              const SizedBox(height: Grid.xs),
+
+              // Mode-specific configuration
+              if (selectedMode.value == 'on_demand')
+                Text(
+                  'Only execute in response to messages, tasks or explicit triggers.',
+                  style: context.textTheme.bodySmall?.copyWith(
+                    color: context.colors.onSurfaceVariant,
+                  ),
+                ),
+
+              if (selectedMode.value == 'periodic') ...[
+                Text(
+                  'Wake up every',
+                  style: context.textTheme.bodySmall?.copyWith(
+                    color: context.colors.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                DropdownButtonFormField<int>(
+                  initialValue: selectedInterval.value,
+                  isExpanded: true,
+                  items: [
+                    for (final entry in intervalOptions.entries)
+                      DropdownMenuItem(
+                        value: entry.key,
+                        child: Text(entry.value),
+                      ),
+                  ],
+                  onChanged: controller.busy
+                      ? null
+                      : (value) {
+                          if (value != null) selectedInterval.value = value;
+                        },
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Each wake-up opens the internal monologue to decide where to work.',
+                  style: context.textTheme.bodySmall?.copyWith(
+                    color: context.colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+
+              if (selectedMode.value == 'duty_cycle') ...[
+                Divider(
+                  color: context.colors.outlineVariant.withValues(alpha: 0.4),
+                  height: Grid.md,
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Target activity',
+                      style: context.textTheme.bodyMedium?.copyWith(
+                        color: context.colors.onSurfaceVariant,
+                      ),
+                    ),
+                    Text(
+                      '$dutyPct%',
+                      style: context.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+                Slider(
+                  value: selectedDuty.value.clamp(0.05, 1.0),
+                  min: 0.05,
+                  max: 1.0,
+                  divisions: 19,
+                  onChanged: controller.busy
+                      ? null
+                      : (v) => selectedDuty.value = (v * 20).round() / 20.0,
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      '5%',
+                      style: context.textTheme.labelSmall?.copyWith(
+                        color: context.colors.onSurfaceVariant,
+                      ),
+                    ),
+                    Text(
+                      '50%',
+                      style: context.textTheme.labelSmall?.copyWith(
+                        color: context.colors.onSurfaceVariant,
+                      ),
+                    ),
+                    Text(
+                      '100%',
+                      style: context.textTheme.labelSmall?.copyWith(
+                        color: context.colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: Grid.xs),
+                Text(
+                  'Accounting window',
+                  style: context.textTheme.bodySmall?.copyWith(
+                    color: context.colors.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                DropdownButtonFormField<int>(
+                  initialValue: selectedWindow.value,
+                  isExpanded: true,
+                  items: [
+                    for (final entry in windowOptions.entries)
+                      DropdownMenuItem(
+                        value: entry.key,
+                        child: Text(entry.value),
+                      ),
+                  ],
+                  onChanged: controller.busy
+                      ? null
+                      : (value) {
+                          if (value != null) selectedWindow.value = value;
+                        },
+                ),
+                const SizedBox(height: Grid.xs),
+                // 4-segment visual duty-cycle distribution box
+                Container(
+                  padding: const EdgeInsets.all(Grid.twelve),
+                  decoration: BoxDecoration(
+                    color: context.colors.surfaceContainerLowest,
+                    borderRadius: BorderRadius.circular(Radii.sm),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          for (var i = 0; i < 4; i++) ...[
+                            if (i > 0) const SizedBox(width: 6),
+                            Expanded(
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(4),
+                                child: SizedBox(
+                                  height: 18,
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        flex: dutyPct.clamp(1, 100),
+                                        child: Container(
+                                          color: const Color(0xFF22C55E),
+                                        ),
+                                      ),
+                                      if (dutyPct < 100)
+                                        Expanded(
+                                          flex: (100 - dutyPct).clamp(1, 100),
+                                          child: Container(
+                                            color: context.colors.surfaceContainerHigh,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: const BoxDecoration(
+                              color: Color(0xFF22C55E),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Active',
+                            style: context.textTheme.labelSmall?.copyWith(
+                              color: context.colors.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: context.colors.outline,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Resting',
+                            style: context.textTheme.labelSmall?.copyWith(
+                              color: context.colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        _formatDurationSummary(selectedDuty.value, selectedWindow.value),
+                        style: context.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Illustrative distribution of activity.',
+                        style: context.textTheme.bodySmall?.copyWith(
+                          color: context.colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
+              if (selectedMode.value == 'continuous')
+                Text(
+                  'Remain eligible for execution whenever actionable work exists.',
+                  style: context.textTheme.bodySmall?.copyWith(
+                    color: context.colors.onSurfaceVariant,
+                  ),
+                ),
+
+              Divider(
+                color: context.colors.outlineVariant.withValues(alpha: 0.4),
+                height: Grid.lg,
+              ),
+
+              // Scheduling priority (Low=0 / Normal=50 / High=100 / Custom)
+              Text(
+                'Scheduling priority',
+                style: context.textTheme.bodyMedium?.copyWith(
+                  color: context.colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: context.colors.surfaceContainerLowest,
+                  borderRadius: BorderRadius.circular(Radii.sm),
+                ),
+                child: Row(
+                  children: [
+                    for (final (label, value) in _priorityPresets)
+                      priorityPill(
+                        label: label,
+                        selected: !isCustomPriority.value && selectedPriority.value == value,
+                        onTap: controller.busy
+                            ? null
+                            : () {
+                                isCustomPriority.value = false;
+                                selectedPriority.value = value;
+                                customPriorityController.text = value.toString();
+                              },
+                      ),
+                    priorityPill(
+                      label: 'Custom',
+                      selected: isCustomPriority.value,
+                      onTap: controller.busy
+                          ? null
+                          : () {
+                              isCustomPriority.value = true;
+                            },
+                    ),
+                  ],
+                ),
+              ),
+              if (isCustomPriority.value) ...[
+                const SizedBox(height: Grid.xs),
+                TextFormField(
+                  controller: customPriorityController,
+                  enabled: !controller.busy,
+                  keyboardType: const TextInputType.numberWithOptions(signed: true),
+                  inputFormatters: [
+                    FilteringTextInputFormatter.allow(RegExp(r'^-?\d*')),
+                  ],
+                  decoration: const InputDecoration(
+                    labelText: 'Custom priority value',
+                    helperText: 'Low = 0, Normal = 50, High = 100 (-1000 to 10000)',
+                  ),
+                ),
+              ],
+              const SizedBox(height: 8),
+              Text(
+                'Interactive requests always preempt background activity.',
+                style: context.textTheme.bodySmall?.copyWith(
+                  color: context.colors.onSurfaceVariant,
+                ),
+              ),
+
+              const SizedBox(height: Grid.xs),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton(
+                  onPressed: controller.busy || !hasChanges || !validPriority
+                      ? null
+                      : () async {
+                          final subject = controller.currentSubject;
+                          final saved = await controller.updateAgentActivity(
+                            community: community,
+                            pubkey: pubkey,
+                            mode: selectedMode.value,
+                            intervalSec: selectedInterval.value,
+                            dutyCycle: selectedDuty.value,
+                            windowSec: selectedWindow.value,
+                            priority: effectivePriority,
+                            isCurrent: () =>
+                                context.mounted &&
+                                controller.currentSubject == subject,
+                          );
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showFeedbackSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  saved
+                                      ? 'Activity settings saved.'
+                                      : controller.error ??
+                                          'Could not save activity settings.',
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                  child: const Text('Save'),
+                ),
+              ),
+
+              if (recentEntries.isNotEmpty) ...[
+                Divider(
+                  color: context.colors.outlineVariant.withValues(alpha: 0.4),
+                  height: Grid.lg,
+                ),
+                Text(
+                  'Recent activity',
+                  style: context.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                for (final entry in recentEntries)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Icon(
+                            (entry['kind'] == 'switch' ||
+                                    entry['kind'] == 'monologue_switch')
+                                ? Icons.swap_horiz_rounded
+                                : (entry['kind'] == 'yield' ||
+                                      entry['kind'] == 'monologue_yield')
+                                ? Icons.bedtime_outlined
+                                : Icons.show_chart_rounded,
+                            size: 16,
+                            color: context.colors.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                (entry['summary'] as String?) ?? '',
+                                style: context.textTheme.bodySmall,
+                              ),
+                              Text(
+                                _formatRelativeTime(_asInt(entry['ts'], 0)),
+                                style: context.textTheme.labelSmall?.copyWith(
+                                  color: context.colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ),
       ],
     );
   }
