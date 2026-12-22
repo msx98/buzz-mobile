@@ -85,6 +85,7 @@ ProviderListenable<VisibleTyping> visibleTypingProvider(
 /// Entries expire after [typingLifetimeMs].
 class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
   static const _ttlMs = typingLifetimeMs;
+  static const _maxFutureSkewMs = 15000;
   static const _pruneIntervalMs = 1000;
 
   /// How long a channel nobody shows keeps its typing subscription.
@@ -238,8 +239,15 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
   void _handleTypingEvent(NostrEvent event) {
     final now = DateTime.now().millisecondsSinceEpoch;
     final at = event.createdAt * 1000;
-    if (event.channelId != channelId || at > now || at + _ttlMs <= now) return;
-    final scope = (event.pubkey.toLowerCase(), event.threadReference.rootId);
+    if (event.channelId != channelId ||
+        at > now + _maxFutureSkewMs ||
+        at + _ttlMs <= now) {
+      return;
+    }
+    final threadHeadId = event.kind == EventKind.typingIndicator
+        ? _typingThreadHeadId(event)
+        : event.threadReference.rootId;
+    final scope = (event.pubkey.toLowerCase(), threadHeadId);
     _activity.removeWhere((_, value) => value.retainUntil <= now);
     if (!_activity.containsKey(scope) && _activity.length >= 1024) return;
     final record = _activity.putIfAbsent(scope, _TypingActivity.new);
@@ -247,10 +255,13 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
       if (at < record.lastActivity || at <= record.lastMessage) return;
       record.lastActivity = at;
       final content = event.content.trim();
-      if (content.isNotEmpty) {
+      final hasThinking = content.isNotEmpty;
+      if (hasThinking) {
         record.thinking = content;
       }
-      if (now >= record.quietUntil) record.visibleUntil = at + _ttlMs;
+      if (now >= record.quietUntil || hasThinking) {
+        record.visibleUntil = at + _ttlMs;
+      }
     } else {
       if (at <= record.lastMessage) return;
       record.lastMessage = at;
@@ -298,6 +309,23 @@ final channelTypingProvider =
     NotifierProvider.family<ChannelTypingNotifier, List<TypingEntry>, String>(
       ChannelTypingNotifier.new,
     );
+
+final _hexEventId = RegExp(r'^[0-9a-fA-F]{64}$');
+
+String? _typingThreadHeadId(NostrEvent event) {
+  final rootId = event.threadReference.rootId;
+  if (rootId != null) return rootId;
+  String? fallbackRoot;
+  for (final tag in event.tags) {
+    if (tag.length >= 4 &&
+        tag[0] == 'e' &&
+        tag[3] == 'root' &&
+        _hexEventId.hasMatch(tag[1])) {
+      fallbackRoot = tag[1].toLowerCase();
+    }
+  }
+  return fallbackRoot;
+}
 
 class _TypingActivity {
   int lastActivity = -1;

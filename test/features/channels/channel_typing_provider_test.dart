@@ -307,4 +307,114 @@ void main() {
       container.dispose();
     }),
   );
+  test(
+    'tolerates small future clock skew and root-only thread thinking tags',
+    () async {
+      final relay = _Relay();
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => relay)],
+      );
+      addTearDown(container.dispose);
+      final provider = channelTypingProvider('chat');
+      container.read(provider);
+      await Future<void>.value();
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+      relay.receive(
+        NostrEvent(
+          id: 'skew-thinking',
+          pubkey: 'agent',
+          kind: 20002,
+          createdAt: now + 2,
+          content: 'Checking logs',
+          sig: '',
+          tags: [
+            ['h', 'chat'],
+            ['e', threadIdRoot, '', 'root'],
+            ['buzz:thinking', '1'],
+          ],
+        ),
+      );
+      final entries = container.read(provider);
+      expect(entries, hasLength(1));
+      expect(entries.single.thinking, 'Checking logs');
+      expect(entries.single.threadHeadId, threadIdRoot);
+
+      relay.receive(
+        NostrEvent(
+          id: 'far-future',
+          pubkey: 'other',
+          kind: 20002,
+          createdAt: now + 30,
+          content: 'Too far ahead',
+          sig: '',
+          tags: [
+            ['h', 'chat'],
+          ],
+        ),
+      );
+      expect(container.read(provider), hasLength(1));
+    },
+  );
+  test(
+    'thinking resumes immediately after an intermediate status message',
+    () async {
+      final relay = _Relay();
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => relay)],
+      );
+      addTearDown(container.dispose);
+      final provider = channelTypingProvider('chat');
+      container.read(provider);
+      await Future<void>.value();
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+      relay.receive(
+        NostrEvent(
+          id: 't1',
+          pubkey: 'agent',
+          kind: 20002,
+          createdAt: now - 3,
+          content: 'Step 1',
+          sig: '',
+          tags: [
+            ['h', 'chat'],
+            ['buzz:thinking', '1'],
+          ],
+        ),
+      );
+      relay.receive(
+        NostrEvent(
+          id: 'status',
+          pubkey: 'agent',
+          kind: 9,
+          createdAt: now - 2,
+          content: '*⚙ execute*',
+          sig: '',
+          tags: [
+            ['h', 'chat'],
+          ],
+        ),
+      );
+      expect(container.read(provider), isEmpty);
+
+      relay.receive(
+        NostrEvent(
+          id: 't2',
+          pubkey: 'agent',
+          kind: 20002,
+          createdAt: now - 1,
+          content: 'Step 2',
+          sig: '',
+          tags: [
+            ['h', 'chat'],
+            ['buzz:thinking', '1'],
+          ],
+        ),
+      );
+      final entries = container.read(provider);
+      expect(entries, hasLength(1));
+      expect(entries.single.thinking, 'Step 2');
+    },
+  );
 }
