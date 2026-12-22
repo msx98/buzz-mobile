@@ -9,6 +9,32 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
+    'expired sessions remain identifiable without sending credentials',
+    () async {
+      final exp = DateTime.now().millisecondsSinceEpoch ~/ 1000 - 3600;
+      final payload = base64Url.encode(utf8.encode(jsonEncode({'exp': exp})));
+      final token = 'e30.$payload.test';
+      FlutterSecureStorage.setMockInitialValues({
+        'buzz_cloudflare_access_app_tokens': jsonEncode({
+          'https://relay.example.org': token,
+        }),
+      });
+      final access = CloudflareAccess();
+      final relay = Uri.parse('wss://relay.example.org');
+
+      expect(
+        await access.sessionUsableUntil(relay),
+        DateTime.fromMillisecondsSinceEpoch((exp - 15) * 1000, isUtc: true),
+      );
+      expect(await access.headers(relay), isEmpty);
+      expect(
+        await access.sessionUsableUntil(Uri.parse('https://other.example.org')),
+        isNull,
+      );
+    },
+  );
+
+  test(
     'Access credentials stay on the authenticated HTTPS/WSS origin',
     () async {
       final exp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600;
