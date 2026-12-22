@@ -13,6 +13,7 @@ import '../../shared/widgets/avatar_shape.dart';
 import '../channels/channel.dart';
 import '../channels/channel_management_actions.dart';
 import 'agent_identity_sections.dart';
+import 'agent_thoughts_section.dart';
 import 'bestie_agent_action.dart';
 import 'delete_agent_action.dart';
 import 'remote_agent_model_control.dart';
@@ -199,7 +200,7 @@ class AgentDetailPage extends HookConsumerWidget {
       }
     }
 
-    const tabs = <String>['Overview', 'Schedule', 'History', 'Settings'];
+    const tabs = <String>['Overview', 'Thoughts', 'Schedule', 'History', 'Settings'];
 
     Widget metaRow(String label, Widget trailing) {
       return Padding(
@@ -368,7 +369,7 @@ class AgentDetailPage extends HookConsumerWidget {
                   const SizedBox(width: Grid.twelve),
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: () => selectedTab.value = 1,
+                      onPressed: () => selectedTab.value = 2,
                       style: OutlinedButton.styleFrom(
                         minimumSize: const Size(0, 44),
                         shape: const StadiumBorder(),
@@ -462,7 +463,7 @@ class AgentDetailPage extends HookConsumerWidget {
                   metaRow(
                     'Activity policy',
                     InkWell(
-                      onTap: () => selectedTab.value = 1,
+                      onTap: () => selectedTab.value = 2,
                       child: Text(
                         _policyLabel(activityMap),
                         textAlign: TextAlign.end,
@@ -476,7 +477,7 @@ class AgentDetailPage extends HookConsumerWidget {
                   metaRow(
                     'Priority',
                     InkWell(
-                      onTap: () => selectedTab.value = 1,
+                      onTap: () => selectedTab.value = 2,
                       child: Text(
                         _priorityLabel(priority),
                         textAlign: TextAlign.end,
@@ -545,8 +546,17 @@ class AgentDetailPage extends HookConsumerWidget {
                     activityEntryRow(entry),
               ],
 
-              // Tab 1: Schedule (Agent activity & scheduling priority)
+              // Tab 1: Thoughts (active streaming or last segmented context & speed)
               if (selectedTab.value == 1) ...[
+                AgentThoughtsSection(
+                  pubkey: pubkey,
+                  agentRow: remoteRow,
+                  controller: controller,
+                ),
+              ],
+
+              // Tab 2: Schedule (Agent activity & scheduling priority)
+              if (selectedTab.value == 2) ...[
                 if (canEditRemote)
                   AgentActivityCard(
                     pubkey: pubkey,
@@ -566,8 +576,8 @@ class AgentDetailPage extends HookConsumerWidget {
                   ),
               ],
 
-              // Tab 2: History
-              if (selectedTab.value == 2) ...[
+              // Tab 3: History
+              if (selectedTab.value == 3) ...[
                 if (recentEntries.isEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: Grid.sm),
@@ -582,8 +592,8 @@ class AgentDetailPage extends HookConsumerWidget {
                   for (final entry in recentEntries) activityEntryRow(entry),
               ],
 
-              // Tab 3: Settings
-              if (selectedTab.value == 3) ...[
+              // Tab 4: Settings
+              if (selectedTab.value == 4) ...[
                 Align(
                   alignment: Alignment.centerLeft,
                   child: BestieAgentAction(pubkey: pubkey, compact: true),

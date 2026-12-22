@@ -738,6 +738,24 @@ class RemoteAgentController extends ChangeNotifier {
     }
   });
 
+  /// Fetches an agent's active streaming (or last) segmented context, thoughts,
+  /// remaining token budget, and inference telemetry (prefill & tg speeds).
+  Future<Map<String, dynamic>> fetchAgentThoughts({
+    String? agentId,
+    String? agentPubkey,
+  }) async {
+    final body = <String, dynamic>{
+      if (agentId != null && agentId.isNotEmpty) 'agent_id': agentId,
+      if (agentPubkey != null && agentPubkey.isNotEmpty)
+        'agent_pubkey': agentPubkey,
+    };
+    return _postBeekeeper(
+      '/v3/beekeeper/get-agent-thoughts',
+      body,
+      expectedSubject: _isAccessMode ? null : currentSubject,
+    );
+  }
+
   /// Updates an active agent's thinking mode and max output tokens, then
   /// verifies readback from list-agents.
   Future<bool> updateGenerationSettings({
