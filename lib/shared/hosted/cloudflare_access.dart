@@ -39,7 +39,10 @@ class CloudflareAccess {
       for (final entry in saved.entries) {
         if (entry.value is String &&
             originFor(Uri.parse(entry.key))?.origin == entry.key &&
-            _notExpired(entry.value as String)) {
+            _usableUntil(entry.value as String) != null) {
+          // Keep the expiry of a previously signed-in origin across cold
+          // launches and other community sign-ins. headers() still refuses
+          // expired credentials.
           _tokens[entry.key] = entry.value as String;
         }
       }
@@ -49,13 +52,30 @@ class CloudflareAccess {
     }
   }();
 
-  static bool _notExpired(String token) {
+  static DateTime? _usableUntil(String token) {
     try {
       final exp = _claims(token)['exp'] as int;
-      return exp > DateTime.now().millisecondsSinceEpoch ~/ 1000 + 15;
+      // Match the safety margin used before attaching a token to a request.
+      return DateTime.fromMillisecondsSinceEpoch(
+        (exp - 15) * 1000,
+        isUtc: true,
+      );
     } catch (_) {
-      return false;
+      return null;
     }
+  }
+
+  static bool _notExpired(String token) =>
+      _usableUntil(token)?.isAfter(DateTime.now()) ?? false;
+
+  /// Null means this origin has no known Access session, not that it expired.
+  /// An expired session is retained for recovery UI but never sent to a relay.
+  Future<DateTime?> sessionUsableUntil(Uri url) async {
+    final origin = originFor(url);
+    if (origin == null) return null;
+    await _load();
+    final token = _tokens[origin.origin];
+    return token == null ? null : _usableUntil(token);
   }
 
   Future<Map<String, String>> headers(Uri url) async {

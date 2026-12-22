@@ -19,6 +19,7 @@ import 'shared/hosted/hosted_flow.dart';
 import 'shared/hosted/hosted_environment.dart';
 import 'shared/hosted/hosted_relay_auth.dart';
 import 'shared/hosted/organization_environment.dart';
+import 'features/onboarding/cloudflare_access_reconnect_banner.dart';
 import 'features/onboarding/hosted_reconnect_banner.dart';
 import 'features/onboarding/organization_sign_in_banner.dart';
 
@@ -223,6 +224,8 @@ class HostedAppGate extends HookConsumerWidget {
                     const OrganizationSignInBanner(),
                   if (flow != null && authenticated && !visible)
                     HostedReconnectBanner(flow: flow),
+                  if (authenticated && !visible)
+                    const CloudflareAccessReconnectBanner(),
                   if (flow != null &&
                       flow.stage == HostedFlowStage.signIn &&
                       authenticated &&

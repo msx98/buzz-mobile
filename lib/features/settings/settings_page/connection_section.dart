@@ -11,12 +11,13 @@ class _ConnectionSection extends HookConsumerWidget {
     final authState = ref.watch(authProvider).value;
     final nsec = config.nsec;
     final community = authState?.community;
+    final cloudflare = ref.watch(cloudflareAccessProvider);
+    final expired = useCloudflareAccessExpired(cloudflare, config.baseUrl);
     final access = useFuture(
       useMemoized(
-        () => cloudflareAccess
-            .discover(config.baseUrl)
-            .catchError((Object _) => null),
-        [config.baseUrl],
+        () =>
+            cloudflare.discover(config.baseUrl).catchError((Object _) => null),
+        [cloudflare, config.baseUrl],
       ),
     );
     final signingIn = useState(false);
@@ -41,24 +42,26 @@ class _ConnectionSection extends HookConsumerWidget {
             title: 'Cloudflare Access sign-in',
             subtitle: signingIn.value
                 ? 'Waiting for Cloudflare Access — tap to cancel'
+                : expired
+                ? 'Session expired — sign in again'
                 : 'Renew access to this community',
             trailing: const _RowChevron(),
             onTap: () async {
               if (signingIn.value) {
-                cloudflareAccess.cancelSignIn(access.data!);
+                cloudflare.cancelSignIn(access.data!);
                 signingIn.value = false;
                 return;
               }
               signingIn.value = true;
               try {
-                await cloudflareAccess.signIn(
+                await cloudflare.signIn(
                   access.data!,
                   isCurrent: () =>
                       context.mounted &&
                       ref.read(relayConfigProvider).baseUrl == config.baseUrl,
                 );
                 if (!context.mounted) return;
-                ref.invalidate(relaySessionProvider);
+                unawaited(ref.read(relaySessionProvider.notifier).reconnect());
                 showBuzzToast(context, 'Cloudflare Access signed in');
               } on AccessSignInCancelled {
                 // Cancelled by user.
