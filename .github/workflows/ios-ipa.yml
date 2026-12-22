@@ -70,16 +70,17 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]; then
               gh release upload "$tag" Buzz-unsigned.ipa Buzz-unsigned.ipa.sha256 --clobber
-              gh release edit "$tag" --draft=false
+              gh release edit "$tag" --draft=false --prerelease=false --latest
             else
               gh release view "$tag" --json assets --jq '[.assets[].name] | contains(["Buzz-unsigned.ipa","Buzz-unsigned.ipa.sha256"])' | grep -qx true
+              gh release edit "$tag" --prerelease=false --latest
             fi
           else
             # Create a draft first so consumers never see a partially uploaded release.
             gh release create "$tag" Buzz-unsigned.ipa Buzz-unsigned.ipa.sha256 \
               --target "$GITHUB_SHA" --title "Unsigned IPA ${GITHUB_SHA:0:7}" \
-              --notes "Unsigned device build from commit $GITHUB_SHA." --draft --prerelease
-            gh release edit "$tag" --draft=false
+              --notes "Unsigned device build from commit $GITHUB_SHA." --draft
+            gh release edit "$tag" --draft=false --prerelease=false --latest
           fi
 
   # Device signing is intentionally performed in a separate private repository.
