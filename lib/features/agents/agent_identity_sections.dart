@@ -100,6 +100,13 @@ class AgentIdentitySections extends HookConsumerWidget {
             community: community,
             controller: controller,
           ),
+        if (canEditRemote)
+          _AgentVolumesCard(
+            pubkey: pubkey,
+            row: row,
+            community: community,
+            controller: controller,
+          ),
         AppListCard(
           outlined: true,
           labelOverArtwork: true,
@@ -789,6 +796,464 @@ class _AgentFilesCard extends HookWidget {
                               ),
                             ),
                           ],
+                        ],
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+      ],
+    );
+  }
+}
+
+
+class _AgentVolumesCard extends HookWidget {
+  const _AgentVolumesCard({
+    required this.pubkey,
+    required this.row,
+    required this.community,
+    required this.controller,
+  });
+
+  final String pubkey;
+  final Map<String, dynamic> row;
+  final Community community;
+  final RemoteAgentController controller;
+
+  static List<Map<String, dynamic>> _parseList(Object? raw) {
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw)
+        if (item is Map) Map<String, dynamic>.from(item),
+    ];
+  }
+
+  Future<void> _saveList(
+    BuildContext context,
+    List<Map<String, dynamic>> next,
+  ) async {
+    final subject = controller.currentSubject;
+    final saved = await controller.updateAgentSharedVolumes(
+      community: community,
+      pubkey: pubkey,
+      volumes: next,
+      isCurrent: () => context.mounted && controller.currentSubject == subject,
+    );
+    if (!saved && context.mounted) {
+      ScaffoldMessenger.of(context).showFeedbackSnackBar(
+        SnackBar(content: Text(controller.failure)),
+        kind: ToastKind.error,
+      );
+    }
+  }
+
+  Future<void> _attachVolume(
+    BuildContext context, {
+    required String name,
+    String mode = 'rw',
+  }) async {
+    final subject = controller.currentSubject;
+    final saved = await controller.attachSharedVolume(
+      community: community,
+      pubkey: pubkey,
+      name: name,
+      mode: mode,
+      enabled: true,
+      isCurrent: () => context.mounted && controller.currentSubject == subject,
+    );
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showFeedbackSnackBar(
+        SnackBar(
+          content: Text(
+            saved ? 'Attached volume $name' : controller.failure,
+          ),
+        ),
+        kind: saved ? ToastKind.success : ToastKind.error,
+      );
+    }
+  }
+
+  Future<void> _promptCreateVolume(BuildContext context) async {
+    final nameController = TextEditingController();
+    var selectedMode = 'rw';
+    final result = await showDialog<(String, String)>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text('New shared volume'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: nameController,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Volume name',
+                  hintText: 'e.g. research or workspace',
+                  border: OutlineInputBorder(),
+                ),
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9._-]')),
+                ],
+              ),
+              const SizedBox(height: Grid.xs),
+              Wrap(
+                spacing: Grid.xxs,
+                children: [
+                  ChoiceChip(
+                    label: const Text('Read-write'),
+                    selected: selectedMode == 'rw',
+                    onSelected: (_) => setState(() => selectedMode = 'rw'),
+                  ),
+                  ChoiceChip(
+                    label: const Text('Read-only'),
+                    selected: selectedMode == 'ro',
+                    onSelected: (_) => setState(() => selectedMode = 'ro'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final name = nameController.text.trim();
+                if (name.isEmpty) return;
+                Navigator.pop(ctx, (name, selectedMode));
+              },
+              child: const Text('Create & attach'),
+            ),
+          ],
+        ),
+      ),
+    );
+    nameController.dispose();
+    if (result == null || !context.mounted) return;
+    await _attachVolume(context, name: result.$1, mode: result.$2);
+  }
+
+  Future<void> _pickOrCreateVolume(
+    BuildContext context,
+    List<Map<String, dynamic>> attached,
+    List<Map<String, dynamic>> available,
+  ) async {
+    final attachedNames = {
+      for (final v in attached)
+        if (v['name'] is String) v['name'] as String,
+    };
+    final unattached = [
+      for (final v in available)
+        if (v['name'] is String && !attachedNames.contains(v['name'])) v,
+    ];
+
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.create_new_folder_outlined),
+              title: const Text('Create new shared volume'),
+              onTap: () => Navigator.pop(ctx, '__create__'),
+            ),
+            if (unattached.isNotEmpty) const Divider(height: 1),
+            for (final v in unattached)
+              ListTile(
+                leading: const Icon(Icons.folder_shared_outlined),
+                title: Text((v['name'] as String?) ?? ''),
+                subtitle: Text(
+                  '${v['item_count'] ?? 0} item${(v['item_count'] ?? 0) == 1 ? '' : 's'} • ${(v['sandbox_path'] as String?) ?? ''}',
+                ),
+                onTap: () => Navigator.pop(ctx, v['name'] as String),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null || !context.mounted) return;
+    if (picked == '__create__') {
+      await _promptCreateVolume(context);
+    } else {
+      await _attachVolume(context, name: picked);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final serverVolumes = _parseList(row['shared_volumes']);
+    final availableVolumes = _parseList(row['available_shared_volumes']);
+    final localVolumes = useState<List<Map<String, dynamic>>>(serverVolumes);
+    final expanded = useState<bool>(true);
+    final expandedRowNames = useState<Set<String>>(<String>{});
+
+    useEffect(() {
+      localVolumes.value = serverVolumes;
+      return null;
+    }, [pubkey, jsonEncode(serverVolumes)]);
+
+    final volumes = localVolumes.value;
+
+    return AppListCard(
+      outlined: true,
+      labelOverArtwork: true,
+      label: 'Shared volumes',
+      horizontalPadding: 0,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Grid.xxs,
+            vertical: Grid.xxs,
+          ),
+          child: Row(
+            children: [
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  expanded.value ? Icons.expand_less : Icons.expand_more,
+                ),
+                tooltip: expanded.value
+                    ? 'Collapse shared volumes'
+                    : 'Expand shared volumes',
+                onPressed: () => expanded.value = !expanded.value,
+              ),
+              Expanded(
+                child: GestureDetector(
+                  onTap: () => expanded.value = !expanded.value,
+                  child: Text(
+                    volumes.isEmpty
+                        ? 'No shared volumes'
+                        : '${volumes.length} shared volume${volumes.length == 1 ? '' : 's'}',
+                    style: context.textTheme.bodyMedium,
+                  ),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.create_new_folder_outlined),
+                tooltip: 'Attach or create shared volume',
+                onPressed: controller.busy
+                    ? null
+                    : () => _pickOrCreateVolume(
+                        context,
+                        volumes,
+                        availableVolumes,
+                      ),
+              ),
+            ],
+          ),
+        ),
+        if (expanded.value && volumes.isNotEmpty)
+          ReorderableListView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            buildDefaultDragHandles: false,
+            itemCount: volumes.length,
+            onReorder: (oldIndex, newIndex) {
+              if (controller.busy) return;
+              final next = List<Map<String, dynamic>>.from(volumes);
+              if (newIndex > oldIndex) newIndex -= 1;
+              final item = next.removeAt(oldIndex);
+              next.insert(newIndex, item);
+              localVolumes.value = next;
+              _saveList(context, next);
+            },
+            itemBuilder: (context, index) {
+              final v = volumes[index];
+              final name = (v['name'] as String?) ?? 'volume-$index';
+              final enabled = v['enabled'] == true;
+              final isReadOnly = v['mode'] == 'ro';
+              final sandboxPath =
+                  (v['sandbox_path'] as String?) ?? '/home/user/shared/$name';
+              final isRowExpanded = expandedRowNames.value.contains(name);
+
+              return Column(
+                key: ValueKey(name),
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Grid.xxs,
+                      vertical: 4,
+                    ),
+                    child: Row(
+                      children: [
+                        ReorderableDragStartListener(
+                          index: index,
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 4),
+                            child: Icon(Icons.drag_handle, size: 20),
+                          ),
+                        ),
+                        Transform.scale(
+                          scale: 0.78,
+                          child: Switch.adaptive(
+                            value: enabled,
+                            onChanged: controller.busy
+                                ? null
+                                : (val) {
+                                    final next = [
+                                      for (final item in volumes)
+                                        if (item['name'] == name)
+                                          {...item, 'enabled': val}
+                                        else
+                                          item,
+                                    ];
+                                    localVolumes.value = next;
+                                    _saveList(context, next);
+                                  },
+                          ),
+                        ),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: Container(
+                            width: 30,
+                            height: 30,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.surfaceContainerHighest,
+                            alignment: Alignment.center,
+                            child: Icon(
+                              isReadOnly
+                                  ? Icons.folder_outlined
+                                  : Icons.folder_shared_outlined,
+                              size: 18,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.textTheme.bodyMedium,
+                          ),
+                        ),
+                        Text(
+                          isReadOnly ? 'RO' : 'RW',
+                          style: context.textTheme.bodySmall,
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 32,
+                            minHeight: 32,
+                          ),
+                          icon: Icon(
+                            isRowExpanded
+                                ? Icons.expand_less
+                                : Icons.expand_more,
+                            size: 20,
+                          ),
+                          onPressed: () {
+                            final next = Set<String>.from(
+                              expandedRowNames.value,
+                            );
+                            if (isRowExpanded) {
+                              next.remove(name);
+                            } else {
+                              next.add(name);
+                            }
+                            expandedRowNames.value = next;
+                          },
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 32,
+                            minHeight: 32,
+                          ),
+                          icon: const Icon(Icons.close, size: 18),
+                          tooltip: 'Detach shared volume',
+                          onPressed: controller.busy
+                              ? null
+                              : () {
+                                  final next = volumes
+                                      .where((item) => item['name'] != name)
+                                      .toList();
+                                  localVolumes.value = next;
+                                  _saveList(context, next);
+                                },
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (isRowExpanded)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        Grid.xs,
+                        0,
+                        Grid.xs,
+                        Grid.xxs,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            enabled
+                                ? (isReadOnly
+                                      ? 'Mounted read-only in sandbox'
+                                      : 'Mounted read-write in sandbox')
+                                : 'Disabled (not mounted in sandbox)',
+                            style: context.textTheme.bodySmall,
+                          ),
+                          Text(
+                            sandboxPath,
+                            style: context.textTheme.bodySmall?.copyWith(
+                              fontFamily: 'GeistMono',
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: Grid.xxs,
+                            children: [
+                              ChoiceChip(
+                                label: const Text('Read-write'),
+                                selected: !isReadOnly,
+                                onSelected: controller.busy || !isReadOnly
+                                    ? null
+                                    : (_) {
+                                        final next = [
+                                          for (final item in volumes)
+                                            if (item['name'] == name)
+                                              {...item, 'mode': 'rw'}
+                                            else
+                                              item,
+                                        ];
+                                        localVolumes.value = next;
+                                        _saveList(context, next);
+                                      },
+                              ),
+                              ChoiceChip(
+                                label: const Text('Read-only'),
+                                selected: isReadOnly,
+                                onSelected: controller.busy || isReadOnly
+                                    ? null
+                                    : (_) {
+                                        final next = [
+                                          for (final item in volumes)
+                                            if (item['name'] == name)
+                                              {...item, 'mode': 'ro'}
+                                            else
+                                              item,
+                                        ];
+                                        localVolumes.value = next;
+                                        _saveList(context, next);
+                                      },
+                              ),
+                            ],
+                          ),
                         ],
                       ),
                     ),

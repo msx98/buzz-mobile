@@ -845,6 +845,49 @@ class RemoteAgentController extends ChangeNotifier {
     isCurrent: isCurrent,
   );
 
+  /// Creates (if needed) and attaches a shared volume to an active agent.
+  Future<bool> attachSharedVolume({
+    required Community community,
+    required String pubkey,
+    required String name,
+    String mode = 'rw',
+    bool enabled = true,
+    required bool Function() isCurrent,
+  }) => _updateAgentFields(
+    community: community,
+    pubkey: pubkey,
+    fields: {
+      'create_shared_volume': {
+        'name': name,
+        'mode': mode == 'ro' ? 'ro' : 'rw',
+        'enabled': enabled,
+      },
+    },
+    isCurrent: isCurrent,
+  );
+
+  /// Updates the order, enabled toggles, modes, or removals of an agent's shared volumes.
+  Future<bool> updateAgentSharedVolumes({
+    required Community community,
+    required String pubkey,
+    required List<Map<String, dynamic>> volumes,
+    required bool Function() isCurrent,
+  }) => _updateAgentFields(
+    community: community,
+    pubkey: pubkey,
+    fields: {
+      'shared_volumes': [
+        for (final v in volumes)
+          {
+            'name': v['name'],
+            'enabled': v['enabled'] == true,
+            'mode': v['mode'] == 'ro' ? 'ro' : 'rw',
+          },
+      ],
+    },
+    isCurrent: isCurrent,
+  );
+
   Future<bool> _updateAgentFields({
     required Community community,
     required String pubkey,
